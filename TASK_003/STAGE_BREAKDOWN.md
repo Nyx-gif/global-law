@@ -5,7 +5,7 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: translate Ma
 ## Source
 
 - `/media/shehab/DATA/Temporal /Temporal.md`, 420 lines, `Master Roadmap - Temporal Legal Intelligence Engine`, Data-First Hybrid Architecture. `VERIFIED`.
-- `TASK 002` deliverables read from `docs/task-002-data-first-engine-benchmark:TASK_002/*`. `VERIFIED`.
+- `TASK 002` deliverables read from `docs/task-002-data-first-engine-benchmark` @ `7b9a1fe86fbec2d6caaf2032a86bb047737928bd` (PR #1): `TASK_002/*`. `VERIFIED`.
 - TASK 001 not found on `origin/main`; not fabricated. `BLOCKED`.
 - Proposed strategy `Option B - Ready Data + Gap Filling`. `IMPLEMENT_WITH_REVERSIBLE_DEFAULT`.
 - Master roadmap says no RAG runtime, no vector DB, no embeddings, no chatbot, no agent orchestration, no legal opinion generation. `VERIFIED`.
@@ -16,7 +16,7 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: translate Ma
 ### Stage 1 discovery and repository intelligence
 
 1. Verify `origin/main`, PR #1, TASK 002. `VERIFIED`.
-2. Read entire `TASK_002`. `VERIFIED`.
+2. Read entire `TASK_002` (on `docs/task-002-data-first-engine-benchmark` @ `7b9a1fe86fbec2d6caaf2032a86bb047737928bd`, PR #1). `VERIFIED`.
 3. Confirm no existing application. `VERIFIED`.
 4. Reuse nothing automatically. `IMPLEMENT_WITH_REVERSIBLE_DEFAULT`.
 5. Record `IMPLEMENTATION_BASELINE`, `EXISTING_CAPABILITIES_MATRIX`, `REUSE_AND_BUILD_DECISIONS`, `IMPLEMENTATION_DEPENDENCY_GRAPH`. `IMPLEMENTED`.
@@ -130,13 +130,14 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: translate Ma
 ### Stage 12 security operations deployment
 
 1. permissions + tenant extension. `IMPLEMENTED`, no production claim.
-2. source/document protection. `IMPLEMENTED`.
+2. source/document protection. `IMPLEMENTED`, evidence in `SECURITY_ASSESSMENT`.
 3. append-only audit in app + SQLite; tamper-resistant not claimed. `IMPLEMENTED`.
-4. backup/restore doc. `IMPLEMENTED`.
-5. performance + error monitoring. `IMPLEMENTED` basic benchmark + health + logs; no SLA.
+4. backup/restore procedure. `IMPLEMENTED`, steps in `OPERATIONAL_RUNBOOK`.
+5. health check `ApiService.health` (`production_ready=false`) `IMPLEMENTED`; performance benchmark `MISSING` + `OWNER_DATA_AND_EVIDENCE_GATE`; ops logging/monitoring `MISSING`; no SLA.
 6. versioning/migrations. `IMPLEMENTED` + rollback.
 7. `TEST_AND_QUALITY_REPORT`. `IMPLEMENTED`.
-8. no production deployment. `DEFER_TO_OWNER`.
+8. roadmap stage 12 deliverables: security assessment `SECURITY_ASSESSMENT` `IMPLEMENTED`; operational runbook `OPERATIONAL_RUNBOOK` `IMPLEMENTED`; deployment package `MISSING` + `BLOCKED_BY_OWNER`; monitoring `MISSING` beyond health.
+9. no production deployment. `DEFER_TO_OWNER`.
 
 ### Stage 13 release and integration readiness
 

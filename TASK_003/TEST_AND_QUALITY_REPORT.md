@@ -28,7 +28,7 @@ Previously same command without `-v`: `Ran 102 tests in 0.088s OK`, `Ran 102 tes
 Covered:
 - `test_domain_and_temporal`: 8 tests. `LegalDate`, unknown, `LegalInterval`, `TransactionInterval`, `Bitemporal`, `EXACT` + evidence, no inferred effective.
 - `test_amendments_golden`: 13 tests. `REPLACE`, `INSERT`, `DELETE`, `REPEAL`, `PARTIAL`, `CHRONO`, `INVALID`, `UNKNOWN`, `CONFLICT`, `CORRECTION`, deterministic.
-- `test_query_api`: 7. history, provenance, compare, unknown, citation, OpenAPI, pagination, error.
+- `test_query_api`: 6. history, provenance, compare, unknown, citation, OpenAPI, pagination, error.
 - `test_storage`: 4. migration, foreign keys, append-only, audit, rollback.
 - `test_golden`: 2. 20 synthetic + schema.
 - `test_ingestion_security`: 4.
