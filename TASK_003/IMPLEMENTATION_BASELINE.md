@@ -11,7 +11,7 @@ Kind: descriptive. Audience: reviewer, owner. Purpose: record verified starting 
 - Implementation branch `work/temporal-engine-foundation` from `origin/main`; no TASK 002 merge. `VERIFIED`.
 - TASK 001 not found; no fabricated TASK 001. `BLOCKED`.
 - Master Roadmap `/media/shehab/DATA/Temporal /Temporal.md` read in full. `VERIFIED`.
-- TASK 002 directory read; final report `TASK_002/TASK_002_FINAL_REPORT.md`. `VERIFIED`.
+- TASK 002 directory read; final report `TASK_002/TASK_002_FINAL_REPORT.md`. `VERIFIED`. TASK 002 files are not on this branch: they are on `docs/task-002-data-first-engine-benchmark` at `7b9a1fe86fbec2d6caaf2032a86bb047737928bd` (PR #1, open, unmerged), read with `git show 7b9a1fe86fbec2d6caaf2032a86bb047737928bd:TASK_002/TASK_002_FINAL_REPORT.md`. `VERIFIED`.
 - No existing application code in `origin/main`; no production DB; no real Egyptian data imported. `VERIFIED`.
 - `Option B - Ready Data + Gap Filling`. `IMPLEMENT_WITH_REVERSIBLE_DEFAULT`.
 - Standalone package `temporal-engine/`, no dependencies on 8Giga/RAG/DeepVerifier/other projects; no RAG runtime; no legal opinion. `VERIFIED`.
