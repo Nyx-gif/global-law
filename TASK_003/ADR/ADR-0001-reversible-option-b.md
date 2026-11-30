@@ -1,0 +1,10 @@
+# ADR-0001 reversible Option B
+
+- Title: `Option B - Ready Data + Gap Filling`
+- Status: `ACCEPT_WITH_CONDITIONS` / `IMPLEMENT_WITH_REVERSIBLE_DEFAULT`; not final owner-approved production; `UNKNOWN` production; no `MERGE`.
+- Context: TASK 002 verified reusable `Global Law`, `lexifina/egypt-law`, `LawCodex`, `LawVM`, incomplete Egyptian data/rights; no proven production Egyptian engine; `Option B` default. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no real. `NOT APPROVED`. `UNKNOWN`. `BLOCKED`. `PARTIALLY_VERIFIED`. no `PRODUCTION`. `NOT APPLIED`. `NOT DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Decision: reuse verified + gap fill + synthetic foundation; not build everything; not mandatory LawVM; no real import. `Option B`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `UNKNOWN`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Consequences: less rework, data/rights still blocker; no production. `PARTIALLY_VERIFIED`. `SYNTHETIC`. `UNKNOWN`. `BLOCKED`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Alternatives: `Option A`, `Option C`, build scratch. `Option C` later after POC. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Reversibility: `IMPLEMENT_WITH_REVERSIBLE_DEFAULT`; no lock. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Conditions for reconsideration: owner data/rights, `LawVM` POC, production. `DEFER_TO_OWNER`. `BLOCKED`. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
