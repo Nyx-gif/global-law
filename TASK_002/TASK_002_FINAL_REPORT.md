@@ -147,10 +147,10 @@ See `Owner Decisions Required`; no owner decision is changed. No merge without e
 - Source/default latest verified before branching: `1e665b143583081cd6459a4b6d303bdf6554d246`
 - TASK 002 branch: `docs/task-002-data-first-engine-benchmark`
 - TASK 002 branch URL: `https://github.com/Nyx-gif/global-law/tree/docs/task-002-data-first-engine-benchmark`
-- Commit SHA: `UNKNOWN` until verified commit; no false claim before push. After push, `git ls-remote origin refs/heads/docs/task-002-data-first-engine-benchmark` must match `git rev-parse HEAD`, and `gh api repos/Nyx-gif/global-law/commits/docs/task-002-data-first-engine-benchmark` must return same SHA. Pushed commit is reported in final response; no claim before verification.
-- Push verification: `UNKNOWN` until `git push origin docs/task-002-data-first-engine-benchmark`, `git ls-remote`, and `gh api` verification. No push claim before verification.
-- Pull Request URL and number: `UNKNOWN` until `gh pr create`; no PR claim before verification.
-- PR status: `UNKNOWN` until `gh pr view --json state`; must remain `OPEN` and `UNMERGED`; no auto-merge; no merge; no close/edit unrelated PRs.
+- Commit SHA: TASK 002 docs commit `c959e12ecae6f61e26df92aa03847d4feed73e05`; verified local `git rev-parse HEAD` equals `git ls-remote origin refs/heads/docs/task-002-data-first-engine-benchmark` and `gh pr view 1 ... headRefOid` before final verification metadata. Final metadata commit SHA is reported in final response, not self-referentially embedded in this file.
+- Push verification: `git push origin docs/task-002-data-first-engine-benchmark` succeeded; `git ls-remote origin refs/heads/docs/task-002-data-first-engine-benchmark` returned `c959e12ecae6f61e26df92aa03847d4feed73e05` matching local `git rev-parse HEAD`; no push to `main`; no push to `upstream`; no force-push. Final metadata commit push and `gh api repos/Nyx-gif/global-law/commits/docs/task-002-data-first-engine-benchmark` verification are run after this file is updated and reported in final response.
+- Pull Request URL and number: `https://github.com/Nyx-gif/global-law/pull/1`, PR `#1`
+- PR status: `OPEN`; `mergedAt=null`; `autoMergeRequest=null`; not draft; `gh pr view 1 --repo Nyx-gif/global-law ...` verified; no auto-merge; no merge; no close/edit unrelated PRs.
 - Base branch: `main`
 - Compare branch: `docs/task-002-data-first-engine-benchmark`
 - Changed files list: TASK 002 new files above; no modified files.
