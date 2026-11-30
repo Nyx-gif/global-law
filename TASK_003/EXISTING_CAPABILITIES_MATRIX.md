@@ -7,7 +7,7 @@ Status: `EXISTS_AND_VERIFIED`, `EXISTS_BUT_UNVERIFIED`, `PARTIALLY_IMPLEMENTED`,
 | Capability | Status | Evidence | Notes |
 |---|---|---|---|
 | TASK 001 discovery | `BLOCKED_BY_DATA` | no TASK 001 files on `origin/main` | not fabricated |
-| TASK 002 repository benchmark | `EXISTS_AND_VERIFIED` | `TASK_002/*`, PR #1 | previous task; not merged |
+| TASK 002 repository benchmark | `EXISTS_AND_VERIFIED` | `TASK_002/*` on `docs/task-002-data-first-engine-benchmark` @ `7b9a1fe86fbec2d6caaf2032a86bb047737928bd` (PR #1) | previous task; open, not merged; files not on this branch |
 | Global Law provenance + as-of reads | `EXISTS_AND_VERIFIED` | TASK 002 `TEMPORAL_ENGINE_BENCHMARK`, 123 tests | parent + submodules; limits |
 | Global Law Egyptian data | `PARTIALLY_IMPLEMENTED` + `BLOCKED_BY_DATA` | `egypt/national/acts`, `lexifina/egypt-law` Constitution-only `current-only` | no complete Egyptian history |
 | `lexifina/egypt-law` | `EXISTS_AND_VERIFIED` | pinned `a9a9f...`, counts, `tools/on.py`, `law.py` | Constitution only |

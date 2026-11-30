@@ -22,7 +22,7 @@
 
 ## 6 Tests executed and results
 
-Own `PYTHONPATH=temporal-engine/src python3 -m unittest discover -s temporal-engine/tests -v`: `Ran 102 tests`, `OK`, `0.125s`; `compileall` passed. Full `python3 -m unittest discover -s tests`: `Ran 638`, `failures=3`, `skipped=151`, `expected failures=5`, `165.094s`, `exit 1`. `python3 -m unittest tests.test_law_fixtures`: `123 OK`. `TEST_AND_QUALITY_REPORT`. `PARTIALLY_VERIFIED`. no `production`. `SYNTHETIC`. `UNKNOWN`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+Own `PYTHONPATH=temporal-engine/src python3 -m unittest discover -s temporal-engine/tests -v`: `Ran 102 tests`, `OK`, `0.125s`; `compileall` passed. Full `python3 -m unittest discover -s tests`, pre-fix baseline (the local `egypt/national/acts` checkout described in `TEST_AND_QUALITY_REPORT.md`): `Ran 638`, `failures=3`, `skipped=151`, `expected failures=5`, `165.094s`, `exit 1`; after removing that environment artifact the same command is `Ran 638 tests in 154.915s`, `OK (skipped=159, expected failures=2)`, `exit 0`, `VERIFIED`. `python3 -m unittest tests.test_law_fixtures`: `123 OK`. `TEST_AND_QUALITY_REPORT`. `PARTIALLY_VERIFIED`. no `production`. `SYNTHETIC`. `UNKNOWN`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
 
 ## 7 Known defects
 
