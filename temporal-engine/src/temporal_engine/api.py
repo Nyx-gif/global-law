@@ -34,10 +34,24 @@ class Page:
 
 @dataclass(frozen=True)
 class AuthContext:
+    # "anonymous" is a placeholder, not an approved identity: the default-deny
+    # authorizer below never treats it as authorized.
     actor: str = "anonymous"
     tenant_id: str | None = None
     roles: tuple[str, ...] = ()
     scopes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AuthorizationDecision:
+    """One recorded authorization decision (allow or deny), for the audit log."""
+
+    action: str
+    target_id: str
+    actor: str | None
+    allowed: bool
+    reason: str
+    context: AuthContext | None
 
 
 @dataclass(frozen=True)
@@ -59,26 +73,75 @@ class ApiResponse:
 
 
 class AuthorizationExtension:
+    """Default-deny authorization extension point.
+
+    The base implementation denies every request, so an ``ApiService``
+    constructed without an explicit authorizer grants nothing.  A request is
+    denied when there is no authorizer, no context, an unknown action, or an
+    unapproved actor/target.  Production authorization policy is an owner
+    decision (OD-SEC-001/OD-AUTH); only an explicitly injected authorizer can
+    ever allow, and :class:`AllowAllAuthorizationExtension` exists solely for
+    tests -- it is never used implicitly.
+    """
+
+    def authorize(self, context: AuthContext, action: str, target_id: str) -> bool:
+        return False
+
+
+class AllowAllAuthorizationExtension(AuthorizationExtension):
+    """TEST ONLY: allows every request.  Never instantiated implicitly.
+
+    Injecting this class is an explicit statement that authorization is out
+    of scope for the caller (unit tests, synthetic fixtures).
+    """
+
     def authorize(self, context: AuthContext, action: str, target_id: str) -> bool:
         return True
 
 
 class ApiService:
-    def __init__(self, engine: TemporalQueryEngine, authorizer: AuthorizationExtension | None = None, audit: Callable[[str, str, str, AuthContext], None] | None = None, instruments: Sequence[LegalInstrument] = ()) -> None:
+    def __init__(
+        self,
+        engine: TemporalQueryEngine,
+        authorizer: AuthorizationExtension | None = None,
+        audit: Callable[[AuthorizationDecision], None] | None = None,
+        instruments: Sequence[LegalInstrument] = (),
+    ) -> None:
         self.engine = engine
-        self.authorizer = authorizer or AuthorizationExtension()
+        # None means "no authorizer": every request is denied, never allowed.
+        self.authorizer = authorizer
         self.audit = audit
         self.instruments = tuple(instruments)
 
-    def _check(self, context: AuthContext, action: str, target_id: str) -> None:
-        if not self.authorizer.authorize(context, action, target_id):
-            raise PermissionError("not authorized")
+    def _check(self, context: AuthContext | None, action: str, target_id: str) -> None:
+        if context is None:
+            allowed, reason = False, "missing authorization context"
+        elif self.authorizer is None:
+            allowed, reason = False, "no authorizer configured (default deny)"
+        elif not action:
+            allowed, reason = False, "unknown action"
+        else:
+            allowed = bool(self.authorizer.authorize(context, action, target_id))
+            reason = (
+                "granted by authorizer"
+                if allowed
+                else "denied by authorizer: actor, action or target not approved"
+            )
+        decision = AuthorizationDecision(
+            action=action,
+            target_id=target_id,
+            actor=context.actor if context is not None else None,
+            allowed=allowed,
+            reason=reason,
+            context=context,
+        )
         if self.audit:
-            self.audit(action, target_id, context.actor, context)
+            self.audit(decision)
+        if not allowed:
+            raise PermissionError(f"not authorized: {reason} (action={action!r}, target={target_id!r})")
 
     def retrieve_instrument(self, instrument_id: str, context: AuthContext | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "retrieve_instrument", instrument_id)
+        self._check(context, "retrieve_instrument", instrument_id)
         instrument = next((item for item in self.instruments if item.instrument_id == instrument_id), None)
         if instrument is None:
             return ApiResponse(data=None, uncertainty=UncertaintyStatus.INSUFFICIENT_EVIDENCE, errors=(ApiError("INSUFFICIENT_EVIDENCE", "no verified instrument in synthetic engine"),), api_version=API_VERSION)
@@ -88,8 +151,7 @@ class ApiService:
         return self.retrieve_instrument(instrument_id, context)
 
     def retrieve_legal_provision(self, provision_id: str, legal_date: date | str, transaction_time: datetime | None = None, context: AuthContext | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "retrieve_legal_provision", provision_id)
+        self._check(context, "retrieve_legal_provision", provision_id)
         result = self.engine.retrieve_provision_as_of(provision_id, legal_date, transaction_time)
         return _from_query(result)
 
@@ -97,49 +159,45 @@ class ApiService:
         return self.retrieve_legal_provision(provision_id, legal_date, transaction_time, context)
 
     def retrieve_provision_using_bitemporal_parameters(self, provision_id: str, legal_date: date | str, transaction_time: datetime, context: AuthContext | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "retrieve_bitemporal", provision_id)
+        self._check(context, "retrieve_bitemporal", provision_id)
         return _from_query(self.engine.retrieve_bitemporal(provision_id, legal_date, transaction_time))
 
     def compare_two_historical_versions(self, provision_id: str, date_a: date | str, date_b: date | str, transaction_time: datetime | None = None, context: AuthContext | None = None, page: Page | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "compare", provision_id)
+        self._check(context, "compare", provision_id)
         comparison = self.engine.compare(provision_id, date_a, date_b, transaction_time)
         return ApiResponse(data=comparison, uncertainty=comparison.uncertainty, evidence_ids=comparison.evidence_ids, page=page or Page(), api_version=API_VERSION)
 
     def retrieve_amendment_history(self, target_id: str, context: AuthContext | None = None, page: Page | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "amendment_history", target_id)
+        self._check(context, "amendment_history", target_id)
         ops = self.engine.amendment_history(target_id)
         pg = page or Page()
         return ApiResponse(data=pg.slice(ops), page=pg, api_version=API_VERSION)
 
     def retrieve_repeal_history(self, target_id: str, context: AuthContext | None = None, page: Page | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "repeal_history", target_id)
+        self._check(context, "repeal_history", target_id)
         ops = self.engine.repeal_history(target_id)
         pg = page or Page()
         return ApiResponse(data=pg.slice(ops), page=pg, api_version=API_VERSION)
 
     def retrieve_source_evidence(self, version: ProvisionVersion, context: AuthContext | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "source_evidence", version.version_id)
+        self._check(context, "source_evidence", version.version_id)
         provenance = self.engine.provenance(version)
         return ApiResponse(data=provenance, evidence_ids=provenance.evidence_ids, api_version=API_VERSION)
 
     def retrieve_citation_references(self, citation: LegalCitation, known_targets: set[str] | None = None, context: AuthContext | None = None, page: Page | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "citation", citation.citation_id)
+        self._check(context, "citation", citation.citation_id)
         resolved = self.engine.resolve_citation(citation, known_targets)
         return ApiResponse(data=resolved, uncertainty=resolved.resolution_status, evidence_ids=(resolved.evidence_id,) if resolved.evidence_id else (), page=page or Page(), api_version=API_VERSION)
 
     def retrieve_uncertainty_and_conflict_details(self, provision_id: str, legal_date: date | str, transaction_time: datetime | None = None, context: AuthContext | None = None) -> ApiResponse:
-        ctx = context or AuthContext()
-        self._check(ctx, "uncertainty", provision_id)
+        self._check(context, "uncertainty", provision_id)
         result = self.engine.retrieve_provision_as_of(provision_id, legal_date, transaction_time)
         return _from_query(result)
 
-    def health(self) -> ApiResponse:
+    def health(self, context: AuthContext | None = None) -> ApiResponse:
+        # Liveness still goes through the same default-deny decision so that
+        # every API entry point is authorized and audited uniformly.
+        self._check(context, "health", "health")
         return ApiResponse(data={"status": "ok", "version": API_VERSION, "production_ready": False}, api_version=API_VERSION)
 
 
@@ -164,7 +222,7 @@ def openapi_document() -> dict[str, object]:
             "/v1/evidence/{version_id}": {"get": _op("retrieveSourceEvidence", "Retrieve source evidence", "version_id")},
             "/v1/citations/{citation_id}": {"get": _op("retrieveCitationReferences", "Retrieve citation references", "citation_id", page=True)},
             "/v1/uncertainty/{provision_id}": {"get": _op("retrieveUncertaintyAndConflictDetails", "Retrieve uncertainty and conflict details", "provision_id", legal_date=True)},
-            "/v1/health": {"get": {"operationId": "health", "responses": {"200": {"description": "ok"}}}},
+            "/v1/health": {"get": {"operationId": "health", "responses": {"200": {"description": "ok"}, "401": {"description": "authentication required"}, "403": {"description": "forbidden"}}}},
         },
         "components": {
             "schemas": {
@@ -176,9 +234,9 @@ def openapi_document() -> dict[str, object]:
         },
         "security": [{"bearerAuth": []}],
         "x-api-versioning": "path version /v1; additive changes preferred; breaking changes require new version",
-        "x-authorization": "AuthContext + AuthorizationExtension; production auth not implemented",
+        "x-authorization": "Default deny: every operation requires an explicit AuthContext and an injected AuthorizationExtension; no authorizer, missing context, unknown action or unapproved actor/target is denied. AllowAllAuthorizationExtension is test-only and never implicit. Production auth is an owner decision (OD-SEC-001).",
         "x-tenant-isolation": "tenant_id extension; production isolation not claimed",
-        "x-audit-logs": "audit callback extension; SQLite append-only audit table in reference storage",
+        "x-audit-logs": "every authorization decision (allow and deny) is passed to the audit callback with action, target, actor and reason; SQLite append-only audit table in reference storage",
     }
 
 

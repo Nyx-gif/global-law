@@ -205,6 +205,12 @@
         "responses": {
           "200": {
             "description": "ok"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
           }
         }
       }
@@ -726,7 +732,7 @@
     }
   ],
   "x-api-versioning": "path version /v1; additive changes preferred; breaking changes require new version",
-  "x-audit-logs": "audit callback extension; SQLite append-only audit table in reference storage",
-  "x-authorization": "AuthContext + AuthorizationExtension; production auth not implemented",
+  "x-audit-logs": "every authorization decision (allow and deny) is passed to the audit callback with action, target, actor and reason; SQLite append-only audit table in reference storage",
+  "x-authorization": "Default deny: every operation requires an explicit AuthContext and an injected AuthorizationExtension; no authorizer, missing context, unknown action or unapproved actor/target is denied. AllowAllAuthorizationExtension is test-only and never implicit. Production auth is an owner decision (OD-SEC-001).",
   "x-tenant-isolation": "tenant_id extension; production isolation not claimed"
 }

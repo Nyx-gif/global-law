@@ -4,7 +4,7 @@ import json
 import unittest
 from datetime import date, datetime, timezone
 
-from temporal_engine.api import API_VERSION, ApiService, Page, openapi_document
+from temporal_engine.api import API_VERSION, AllowAllAuthorizationExtension, ApiService, AuthContext, Page, openapi_document
 from temporal_engine.citations import CitationResolutionEngine
 from temporal_engine.domain import (
     EvidenceVerificationStatus,
@@ -84,9 +84,11 @@ class QueryApiTests(unittest.TestCase):
 
     def test_api_versioned_contract_and_openapi(self) -> None:
         instrument = LegalInstrument(instrument_id="i1", jurisdiction_id="synthetic-jurisdiction", instrument_type=LegalInstrumentType.LEGISLATION, title="Synthetic", source_ids=("synthetic-source",))
-        service = ApiService(self.engine, instruments=[instrument])
-        self.assertEqual(service.retrieve_legal_instrument("i1").data, instrument)
-        response = service.retrieve_legal_provision("p1", "2021-01-01")
+        # Test-only allow-all authorizer, injected explicitly; never implicit.
+        service = ApiService(self.engine, authorizer=AllowAllAuthorizationExtension(), instruments=[instrument])
+        ctx = AuthContext(actor="synthetic-test")
+        self.assertEqual(service.retrieve_legal_instrument("i1", ctx).data, instrument)
+        response = service.retrieve_legal_provision("p1", "2021-01-01", context=ctx)
         self.assertEqual(response.api_version, API_VERSION)
         self.assertTrue(response.evidence_ids)
         doc = openapi_document()
@@ -101,8 +103,8 @@ class QueryApiTests(unittest.TestCase):
         self.assertEqual(len(page.slice([1, 2])), 1)
         with self.assertRaises(ValueError):
             Page(limit=0)
-        service = ApiService(self.engine)
-        unknown = service.retrieve_uncertainty_and_conflict_details("missing", "2024-01-01")
+        service = ApiService(self.engine, authorizer=AllowAllAuthorizationExtension())
+        unknown = service.retrieve_uncertainty_and_conflict_details("missing", "2024-01-01", context=AuthContext(actor="synthetic-test"))
         self.assertTrue(unknown.errors)
 
 
