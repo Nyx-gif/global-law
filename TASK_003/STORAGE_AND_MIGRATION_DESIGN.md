@@ -26,7 +26,7 @@ Kind: descriptive. Audience: engineers, DBA. Purpose: local append-only referenc
 
 ## Entities persisted / interface
 
-`Jurisdiction`, `SourceDocument`, `EvidenceRecord`, `LegalInstrument`, `LegalProvision`, `InstrumentVersion`, `ProvisionVersion`, `AmendmentInstrument`, `AmendmentOperation`, `RepealEvent`, `CommencementEvent`, `TransitionalProvision`, `LegalCitation`, `AuditRecord`. `SOURCE RIGHTS`, `EVIDENCE`, `CITATION`, `AUDIT`. `RightsStatus`, `EvidenceVerificationStatus`, `HumanReviewStatus`. `Unknown` explicit. `LegalDate` JSON? schema has `legal_start` + `legal_end_knowledge`; `UNKNOWN`. `DatePrecision` not fully round-tripped in SQLite reference; `PARTIALLY_IMPLEMENTED`. No silent. `SYNTHETIC`.
+`Jurisdiction`, `SourceDocument`, `EvidenceRecord`, `LegalInstrument`, `LegalProvision`, `InstrumentVersion`, `ProvisionVersion`, `AmendmentInstrument`, `AmendmentOperation`, `RepealEvent`, `CommencementEvent`, `TransitionalProvision`, `LegalCitation`, `AuditRecord`. `SOURCE RIGHTS`, `EVIDENCE`, `CITATION`, `AUDIT`. `RightsStatus`, `EvidenceVerificationStatus`, `HumanReviewStatus`. `Unknown` explicit. `LegalDate`; schema has `legal_start/legal_end` + `legal_*_knowledge` + **`legal_*_precision` + `legal_*_uncertainty` + `legal_*_original_text`** (and `amendment_operations` effective/new_effective precision columns). **`DatePrecision` DAY/MONTH/YEAR/UNKNOWN round-tripped verbatim** by `storage._legal_date_from_columns`/`_operation_from_row`, incl. `new_effective_date` knowledge/precision/uncertainty/original_text; no fabricated dates; legacy NULL → conservative reconstruction; see `TASK_003_A/04_DATE_PRECISION.md`. `UNKNOWN`. No silent. `SYNTHETIC`.
 
 ## `ProvisionVersion` persistence
 

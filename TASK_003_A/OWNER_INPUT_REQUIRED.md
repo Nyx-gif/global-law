@@ -160,7 +160,7 @@ always retained + evidence+audit retained + not silently destroyed +
 DERIVED/CORRECTION no-rule conservative + **not** owner-approved indefinite
 for every class; durations owner/legal OD-RET-002); append-only
 triggers; no delete path in engine; `tests/test_owner_decisions.py`
-`RetentionTests` + `tests/test_retention_policy.py`. `OWNER_DECISIONS_RECORDED.md` decision 4. **No owner
+`RetentionTests` + `tests/test_retention_policy.py`. `OWNER_DECISIONS_RECORDED.md` **decision 8 (`OD-RET`)**. **No owner
 retention policy values, legal-hold administration, backup/archive policy,
 or authorized-deletion workflow supplied.**
 **(c) Blocked.** Production retention periods, legal holds, backup/restore,

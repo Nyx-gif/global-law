@@ -64,6 +64,8 @@ previous reports were treated as unverified until checked.
 ## GitHub Actions / CI (verified)
 
 - Workflows present at baseline: `.github/workflows/checks.yml`
+- (A `.github/workflows/temporal-engine.yml` was added in this closure
+  AFTER baseline; at baseline only `checks.yml` + `monitor.yml`.)
   (`on: pull_request`, `workflow_dispatch`; Python 3.9+3.13 matrix; runs
   **root** `python -m unittest discover -s tests -v` + `python
   tools/verify.py`; `permissions: contents: read`; `submodules: false`;
