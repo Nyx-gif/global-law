@@ -477,5 +477,18 @@ class CommitQuarantineRecompute(unittest.TestCase):
         self.assertNotEqual(r.status, ImportStatus.IMPORTED)
 
 
+    def test_commit_reapplies_allowed_formats_cannot_forge(self) -> None:
+        from temporal_engine.ingestion import DocumentFormat
+        reg = granted(sid="S1", source_id="S1", jurisdiction=JUR)
+        svc = IngestionService(reg, require_explicit_approval=True, allowed_formats=[DocumentFormat.TEXT])
+        data = b"# Title\n\nSYNTHETIC markdown body\n"  # benign but MARKDOWN not allowed
+        p = svc.preview_import(source_id="S1", data=data, filename="x.md")
+        self.assertTrue(p.would_quarantine)
+        forged = replace(p, would_quarantine=False, would_import=True, safe_format=True, quarantine_reasons=())
+        r = svc.commit_import(forged, approval=Approval.grant(actor="h", action="import", target_id="S1", scope="*"))
+        self.assertNotEqual(r.status, ImportStatus.IMPORTED)
+        self.assertFalse(r.committed)
+
+
 if __name__ == "__main__":
     unittest.main()

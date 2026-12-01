@@ -1411,24 +1411,27 @@ class IngestionService:
         _re_safe_format = _re_det.safe and not _re_dangerous and not is_executable_content(_orig_bytes)
         if _orig_name is not None and (not is_safe_filename(_orig_name) or has_dangerous_extension(_orig_name)):
             _re_safe_format = False
+        # re-apply service format policy server-side; caller `safe_format`/`would_quarantine` not trusted
+        if self.allowed_formats is not None and _re_det.format not in self.allowed_formats:
+            _re_safe_format = False
         _re_validation = validate_document(
             _orig_bytes, filename=_orig_name, source_id=src.source_id, format_detection=_re_det,
             max_bytes=self.max_document_bytes, original_preserved=True,
         )
-        _re_quarantine_reasons = list(preview.quarantine_reasons) + (
-            [QuarantineReason.EXECUTABLE_CONTENT.value] if is_executable_content(_orig_bytes) else []
-        ) + ([QuarantineReason.DANGEROUS_CONTENT.value] if _re_dangerous else []) + (
-            [QuarantineReason.VALIDATION_FAILED.value] if _re_validation.status == ValidationStatus.INVALID else []
-        ) + ([] if _re_safe_format else [QuarantineReason.UNSAFE_FORMAT.value]) + (
-            [QuarantineReason.UNSAFE_FILENAME.value] if (_orig_name is not None and not is_safe_filename(_orig_name)) else []
+        _re_quarantine_reasons = (
+            ([QuarantineReason.EXECUTABLE_CONTENT.value] if is_executable_content(_orig_bytes) else [])
+            + ([QuarantineReason.DANGEROUS_CONTENT.value] if _re_dangerous else [])
+            + ([QuarantineReason.VALIDATION_FAILED.value] if _re_validation.status == ValidationStatus.INVALID else [])
+            + ([] if _re_safe_format else [QuarantineReason.UNSAFE_FORMAT.value])
+            + ([QuarantineReason.UNSAFE_FILENAME.value] if (_orig_name is not None and not is_safe_filename(_orig_name)) else [])
         )
+        # server-derived; caller `would_quarantine` only fail-closed OR (caller False never clears)
         _server_would_quarantine = (
-            bool(preview.would_quarantine)
-            or not _re_safe_format
-            or _re_validation.status == ValidationStatus.INVALID
+            not _re_safe_format
             or _re_validation.status == ValidationStatus.INVALID
             or bool(_re_dangerous)
             or is_executable_content(_orig_bytes)
+            or bool(preview.would_quarantine)
         )
         if _server_would_quarantine:
             rec = self.quarantine.quarantine(
