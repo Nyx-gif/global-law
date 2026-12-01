@@ -496,8 +496,8 @@ def _merge_correction(target: AmendmentOperation, correction: AmendmentOperation
         consider("effective_date", target.effective_date, correction.new_effective_date, key="effective_date")
 
     # Payload keys merge over target payload; explicit payload corrections.
-    merged_payload = dict(target.payload)
-    if correction.payload:
+    merged_payload = dict(target.payload or {})
+    if correction.payload and isinstance(correction.payload, Mapping):
         # reserved meta keys are not copied into target payload
         for k, v in correction.payload.items():
             if k in {"field", "corrected_field", "value", "corrected_value"}:
@@ -508,21 +508,21 @@ def _merge_correction(target: AmendmentOperation, correction: AmendmentOperation
                 merged_payload[k] = v
         # payload={"field": X, "value": Y} style correction onto a field
         fname = correction.payload.get("field") or correction.payload.get("corrected_field")
-        if fname and ("value" in correction.payload or "corrected_value" in correction.payload):
+        if isinstance(fname, str) and ("value" in correction.payload or "corrected_value" in correction.payload):
             value = correction.payload.get("value", correction.payload.get("corrected_value"))
             before[fname] = _field_str(getattr(target, fname, merged_payload.get(fname)))
             after[fname] = _field_str(value)
             if fname in _OPERATION_FIELD_NAMES and fname != "payload":
                 changes[fname] = value
         # payload={"operation_type": X} re-types corrected op
-        if "operation_type" in correction.payload:
+        if isinstance(correction.payload, Mapping) and "operation_type" in correction.payload:
             raw = correction.payload["operation_type"]
             try:
                 changes["operation_type"] = AmendmentOperationType(raw)
             except ValueError:
                 changes["operation_type"] = raw  # replace() will fail -> flagged invalid
         # payload={"target_id": X} re-targets corrected op
-        if "target_id" in correction.payload:
+        if isinstance(correction.payload, Mapping) and "target_id" in correction.payload:
             changes["target_id"] = correction.payload["target_id"]
         if merged_payload != target.payload:
             changes["payload"] = merged_payload
@@ -2297,7 +2297,16 @@ def _apply_operation(
         else:
             new_text = st.original_text
         effective_retro = op.new_effective_date if (op.new_effective_date and is_known(op.new_effective_date)) else eff
-        new_version = _close_and_append_version(st, op, recorded_sys, effective_retro, original_text=new_text)
+        try:
+            new_version = _close_and_append_version(st, op, recorded_sys, effective_retro, original_text=new_text)
+        except ValueError:
+            # R1: retroactive reconstruction would create an inverted interval;
+            # fail closed as UNRESOLVED, never crash replay / silently invert.
+            if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
+                st.applied_operation_ids.pop()
+            _bump(st, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+            _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+            return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.CONFLICTING_SOURCES, "retroactive ordering would create inverted interval; not applied", applied_correction_ids=applied_correction_ids)]
         st.original_text = new_text
         st.normalized_text = normalize_text(new_text)
         _bump(st, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)

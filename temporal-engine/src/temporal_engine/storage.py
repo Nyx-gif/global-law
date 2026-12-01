@@ -29,6 +29,7 @@ from .domain import (
     ValidationStatus,
     ensure_utc,
 )
+from .security import redact_secrets
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "migrations" / "001_initial.sql"
 ROLLBACK_PATH = Path(__file__).resolve().parents[2] / "migrations" / "001_initial.rollback.sql"
@@ -41,6 +42,10 @@ class Storage(Protocol):
     def list_amendment_operations(self, target_id: str | None = None) -> tuple[AmendmentOperation, ...]: ...
     def append_audit(self, record: AuditRecord) -> None: ...
     def audit_records(self) -> tuple[AuditRecord, ...]: ...
+
+
+def _redact_details(details: dict) -> dict:
+    return {k: redact_secrets(str(v)) for k, v in details.items()}
 
 
 def _json_default(value: Any) -> Any:
@@ -59,13 +64,27 @@ def _json(value: Any) -> str:
 
 def _legal_date_from_json(value: dict[str, Any] | None, fallback: LegalDate | None = None) -> LegalDate:
     if value is None:
-        return fallback or LegalDate.not_applicable()
+        return fallback or LegalDate.unknown()
     raw_value = value.get("value")
     parsed: date | None = date.fromisoformat(raw_value) if isinstance(raw_value, str) else None
+    if value.get("knowledge") is not None:
+        knowledge = DateKnowledge(value["knowledge"])
+    elif parsed is not None:
+        knowledge = DateKnowledge.KNOWN
+    else:
+        knowledge = DateKnowledge.UNKNOWN
+    # R9: don't fabricate; pick a precision consistent with `knowledge`/`value`
+    # rather than always defaulting to UNKNOWN (which can't carry a value).
+    if "precision" in value:
+        precision = DatePrecision(value["precision"])
+    elif parsed is not None and knowledge in (DateKnowledge.KNOWN, DateKnowledge.CONFLICTING, DateKnowledge.CONDITIONAL):
+        precision = DatePrecision.DAY
+    else:
+        precision = DatePrecision.UNKNOWN
     return LegalDate(
         value=parsed,
-        precision=DatePrecision(value.get("precision", DatePrecision.UNKNOWN.value)),
-        knowledge=DateKnowledge(value.get("knowledge", DateKnowledge.UNKNOWN.value)),
+        precision=precision,
+        knowledge=knowledge,
         uncertainty=value.get("uncertainty"),
         original_text=value.get("original_text"),
     )
@@ -316,7 +335,7 @@ class SQLiteStorage:
         with self.connection:
             self.connection.execute(
                 "INSERT INTO audit_records(audit_id, actor, action, target_id, occurred_at, details, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (record.audit_id, record.actor, record.action, record.target_id, _iso_dt(record.occurred_at), _json(dict(record.details)), record.tenant_id),
+                (record.audit_id, redact_secrets(record.actor), redact_secrets(record.action), redact_secrets(record.target_id), _iso_dt(record.occurred_at), _json(_redact_details(dict(record.details))), (redact_secrets(record.tenant_id) if record.tenant_id else None)),
             )
 
     def audit_records(self) -> tuple[AuditRecord, ...]:

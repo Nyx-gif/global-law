@@ -134,7 +134,7 @@ class ApiService:
             allowed, reason = False, "missing authorization context"
         elif self.authorizer is None:
             allowed, reason = False, "no authorizer configured (default deny)"
-        elif not action or not target_id or action not in KNOWN_ACTIONS:
+        elif not isinstance(action, str) or not action or not target_id or action not in KNOWN_ACTIONS:
             allowed, reason = False, "unknown action" if action not in KNOWN_ACTIONS else "unknown action or empty target"
         else:
             try:

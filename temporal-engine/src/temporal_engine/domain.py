@@ -421,7 +421,7 @@ class LegalInstrument:
 
     def __post_init__(self) -> None:
         if self.recording_date is not None:
-            ensure_utc(self.recording_date)
+            object.__setattr__(self, "recording_date", ensure_utc(self.recording_date))
 
 
 @dataclass(frozen=True)
@@ -519,6 +519,9 @@ class AmendmentOperation:
     def __post_init__(self) -> None:
         if not self.evidence_id and not self.evidence_ids:
             raise ValueError("AmendmentOperation requires evidence reference")
+        # R5/A6: validate types so replay never crashes on raw injected values.
+        if not isinstance(self.payload, Mapping):
+            raise ValueError("AmendmentOperation.payload must be a Mapping[str, str]")
         # A6: validate types so replay never crashes on raw injected values;
         # invalid operation_type / dates are rejected, not silently accepted.
         if not isinstance(self.operation_type, AmendmentOperationType):
