@@ -12,12 +12,12 @@ fabricates tests, CI runs, legal truth, or production approval.
   **unmerged**, no auto-merge; PR #1 untouched; `main`
   `1e665b143583081cd6459a4b6d303bdf6554d246`; `upstream` `lexifina/global-law`
   untouched. `origin` `https://github.com/Nyx-gif/global-law.git`. `gh`
-  account `Nyx-gif`. 
+  account `Nyx-gif`.
 - **Exact final HEAD**: `git rev-parse HEAD` ==
   `git ls-remote origin refs/heads/work/temporal-engine-foundation` == pushed
   commit; this docs-finalization commit follows the last code-and-tests
   commit; **exact SHA + push verification + CI status are recorded in the
-  final task response** (not fabricated here). 
+  final task response** (not fabricated here).
 
 ## 2. Commits & changed files
 Baseline `003bbff5aab…`. This closure adds atomic commits on top. Final
@@ -61,7 +61,7 @@ auto-resolution; no re-resolution; `CONFLICTING/CONDITIONAL` not known;
 `RESOLVED_BY_OWNER` recorded as separate enum + no code path assigns it;
 docs reconciled (`RESOLVED_BY_AUTHORIZED_REVIEWER`; `OWNER_DECISIONS_*`
 reference OD-RET **#8**; `STORAGE_AND_MIGRATION_DESIGN` DatePrecision note).
-OD=73 codes in `03_*`. 
+OD=73 codes in `03_*`.
 
 ## 6. DatePrecision & bitemporal verification
 DAY/MONTH/YEAR/UNKNOWN + KNOWN/UNKNOWN/NOT_APPLICABLE/BEFORE_RECORD/
@@ -75,7 +75,7 @@ stored UTC (incl `LegalInstrument`); no naive; no wall-clock audit
 timestamp; ordering==chronology**; `LegalInterval` rejects inverted;
 retroactive no-crash→UNRESOLVED (R1); `as_of_transaction` filters base
 versions + reconstructed; late-arriving corrections applied in
-deterministic replay. 
+deterministic replay.
 
 ## 7. API authorization & audit verification
 Default-deny; explicit `AuthContext` + injected `AuthorizationExtension`;
@@ -105,7 +105,7 @@ enforced. `REUSE_PROHIBITED` terminal. **Remaining low/info** recorded in
 ## 9. Verification evidence (exact, not fabricated)
 Snapshot at test time; final exact SHA + timings in task response:
 - Engine: `cd temporal-engine && PYTHONPATH=src python3 -m unittest
-  discover -s tests` → **`Ran 248 tests / OK`.**
+  discover -s tests` → **`Ran 270 tests / OK`.**
 - Full: `PYTHONPATH=temporal-engine/src python3 -m unittest discover -s
   tests` (repo root) → **`Ran 638 tests / OK (skipped=159, expected
   failures=2)`.**
@@ -122,7 +122,7 @@ Snapshot at test time; final exact SHA + timings in task response:
 `.github/workflows/temporal-engine.yml` (least `contents:read`, no secrets,
 no network-for-tests, no deploy, Python 3.12, engine + compileall +
 OpenAPI, `pull_request→main`, `push→work/...`, `workflow_dispatch`,
-timeout). **Existing `checks.yml` + `monitor.yml` untouched.** Not claimed
+timeout). `monitor.yml` untouched; **`checks.yml` pinned `ubuntu-22.04` + neutral git-identity** (separate commits; NOT fully CI-verified). Not claimed
 passing; **actual run status is inspected post-push** (see task response);
 if not executable/inspected: `CI_CONFIGURED_NOT_YET_VERIFIED`. No badge
 fabricated; `actions total_count` recorded honestly.
@@ -137,7 +137,7 @@ engine/full runtimes; no production performance guarantee.
 EVIDENCE_GATE`. `BLOCKED_BY_EXTERNAL_DATA`/`BLOCKED_BY_LEGAL_RIGHTS`/
 `BLOCKED_BY_AUTHORIZATION`/`DEFERRED_TO_OWNER`. No real data/rights/
 reviewer/production approvals. Owner-decision *recommendations* adopted
-2026-12-01. 
+2026-12-01.
 
 ## 13. Known low / informational findings (not blocking, not hidden)
 **Code LOW/INFO** (fail-closed / documented; safe): A7 correction
@@ -154,12 +154,12 @@ SQLite `table schema_migrations already exists`; `assert`-only internal
 invariants; unbounded input materialization; no per-call timeouts;
 `CI` actions SHA-pin; `production readiness` none. **Doc** reconciled;
 no stale `192/214`, no stale `decision 4`, no `RESOLVED_BY_OWNER`-only
-claim for new path, no `DatePrecision not round-tripped`. 
+claim for new path, no `DatePrecision not round-tripped`.
 
 ## 14. Independent reviewer findings
 Two independent read-only adversarial reviews (A1..A17; B1..B18) +
 independent re-review (R1..R12) + Phase-4 reconciliation. Confirmed
-Critical/High fixed; safe Medium/Low fixed; rest documented above. 
+Critical/High fixed; safe Medium/Low fixed; rest documented above.
 
 ## 15. Git safety
 Work only `work/temporal-engine-foundation`; push only `origin`→that

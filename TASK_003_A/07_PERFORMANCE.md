@@ -48,7 +48,7 @@ Measured on this machine, synthetic data only:
 
 | Suite | Result | Time |
 |---|---|---|
-| `temporal-engine` engine suite (`PYTHONPATH=src python3 -m unittest discover -s tests`) | **Ran 192 tests / OK** (179 before + 13 new) | ~0.5 s |
+| `temporal-engine` engine suite (`PYTHONPATH=src python3 -m unittest discover -s tests`) | **Ran 270 tests / OK** (phase-time snapshot; see `FINAL_CLOSURE_REPORT` for current; originally Ran 192 / 179+13) | ~0.5 s |
 | Full repository suite (root, `PYTHONPATH=temporal-engine/src python3 -m unittest discover -s tests`) | `Ran 638 tests / OK (skipped=159, expected failures=2)`; skipped = corpus-availability, 2 = `@out_of_date` expected failures; no network | ~210 s this run (dominated by the repository's own corpus tests, not this engine) |
 | `python3 -m compileall -q src tests` | rc=0 | — |
 

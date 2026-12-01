@@ -30,16 +30,16 @@ capability.** Recorded append-only in `TASK_003/OWNER_DECISIONS_RECORDED.md`
 - No external model provider, LLM inference, agent orchestration, RAG,
   embeddings, vector DB/search, or chatbot exists in `temporal-engine`
   (`dependencies=[]`; stdlib-only; no network; `OD-API-001`; `OD-API-004`).
-  No `8Giga`/`DeepVerifier` integration. 
+  No `8Giga`/`DeepVerifier` integration.
 - This decision is an **architectural policy record**, not an integration.
-  **No external provider code is added.** 
+  **No external provider code is added.**
 - **API boundary:** engine is an independent temporal legal data service;
   any future consumer uses documented `openapi.json` API under **separately
   approved** integration controls; no internal DB exposure; no legal-opinion
   generation; synthetic-only now.
 - **Security/data handling** preserved (`06_SECURITY_REVIEW`): no secret
   logging, safe intake, default-deny, append-only audit, no unapproved
-  network; `OD-SEC`, `OD-RIGHTS`, `OD-DB`. 
+  network; `OD-SEC`, `OD-RIGHTS`, `OD-DB`.
 - `OD-MODEL` does **not** weaken `REUSE_PROHIBITED`, `RIGHTS_UNKNOWN`,
   `OFFICIAL_PRIMARY`, `OWNER_DATA_AND_EVIDENCE_GATE`, retention, or
   `RESOLVED_BY_AUTHORIZED_REVIEWER`; no real data; no production.
