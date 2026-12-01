@@ -658,23 +658,29 @@ class SourceRegistry:
             self._sources[source_id] = new
             return new
 
-    def _set_rights(self, source_id: str, new: RightsStatus) -> SourceDocument:
+    def _set_rights(self, source_id: str, new: RightsStatus, *, _authorized_review: bool = False) -> SourceDocument:
         """Internal rights setter; only called after full policy checks.
 
         F1/F2 defense-in-depth: re-check `can_transition_rights` and the
         `REUSE_PROHIBITED` hard line on a freshly-read, locked `current`;
-        cannot clear prohibition here; held under `self._lock`.
+        held under `self._lock`.  The `REUSE_PROHIBITED` hard line can only
+        be crossed when `_authorized_review=True`, which is passed solely by
+        `apply_rights_review` AFTER it has verified an authorized,
+        evidence-backed, scoped `RightsReview`.
         """
         new = _coerce_rights(new)
         with self._lock:
             current = self.get(source_id)
             cur = _coerce_rights(current.license_or_rights_status)
-            if cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED and new in RIGHTS_ALLOWING_REUSE:
-                # allowed only if called from apply_rights_review which has
-                # already verified authorized scoped RightsReview.
-                pass
-            if not can_transition_rights(cur, new) and not (cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED):
-                raise RightsTransitionError(f"invalid rights transition {cur.value} -> {new.value}")
+            if not _authorized_review:
+                # F1: cannot clear prohibition here; only apply_rights_review
+                # (authorized scoped RightsReview) may, and it appends history.
+                if cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED:
+                    raise RightsTransitionError(
+                        "cannot clear REUSE_PROHIBITED via _set_rights; use apply_rights_review"
+                    )
+                if not can_transition_rights(cur, new):
+                    raise RightsTransitionError(f"invalid rights transition {cur.value} -> {new.value}")
             updated = replace(current, license_or_rights_status=new)
             _validate_source(updated)
             self._sources[source_id] = updated
@@ -782,7 +788,7 @@ class SourceRegistry:
                     # restrictions allowed, but must be recorded; not blanket
                     pass
             new = _coerce_rights(review.proposed_status)
-            updated = self._set_rights(source_id, new)
+            updated = self._set_rights(source_id, new, _authorized_review=True)
             self._rights_reviews.setdefault(source_id, []).append(review)
             # CRITICAL scope: record an explicit scoped grant; NOT global allow.
             if new in (REUSE_ALLOWED, REUSE_ALLOWED_WITH_CONDITIONS):
