@@ -1212,7 +1212,11 @@ class IngestionService:
         if synthetic_block:
             notes.append("synthetic_only=True but source is not SYNTHETIC; blocked")
             quarantine_reasons.append("UNTRUSTED_SOURCE")
-        rights = check_rights(src, purpose=self.rights_purpose, approval=approval, now=current)
+        rights = check_rights(
+            src, purpose=self.rights_purpose, approval=approval, now=current,
+            jurisdiction=src.jurisdiction_id, as_of=current.date(),
+            grants=tuple(self.registry._rights_grants.get(src.source_id, ())),
+        )
         would_block_rights = False
         if self.require_rights_gate and not rights.can_proceed:
             would_block_rights = True
@@ -1334,10 +1338,20 @@ class IngestionService:
         current = ensure_utc(now) if now is not None else utc_now()
         who = actor or preview.actor
 
-        # 1) rights gate cannot be bypassed
+        # 1) rights gate cannot be bypassed; re-check scoped rights at commit
         if preview.would_block_rights or (self.require_rights_gate and not preview.rights.can_proceed):
             return ImportResult(status=ImportStatus.BLOCKED_RIGHTS, preview=preview, committed=False,
                                 notes=("rights gate denied",) + preview.rights.reasons)
+        if self.require_rights_gate and preview.source_id in self.registry:
+            src = self.registry.get(preview.source_id)
+            recheck = check_rights(
+                src, purpose=self.rights_purpose, now=current,
+                jurisdiction=src.jurisdiction_id, as_of=current.date(),
+                grants=tuple(self.registry._rights_grants.get(preview.source_id, ())),
+            )
+            if not recheck.can_proceed:
+                return ImportResult(status=ImportStatus.BLOCKED_RIGHTS, preview=preview, committed=False,
+                                    notes=("scoped rights re-check denied at commit",) + recheck.reasons)
 
         # 2) explicit approval
         approval_id: str | None = None

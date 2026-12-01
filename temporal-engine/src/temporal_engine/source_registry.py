@@ -207,6 +207,9 @@ def check_rights(
     purpose: str = "import",
     approval: Approval | None = None,
     now: datetime | None = None,
+    jurisdiction: str | None = None,
+    as_of: date | None = None,
+    grants: tuple[RightsGrant, ...] = (),
 ) -> RightsDecision:
     """Evaluate the rights gate for ``source``. Default-deny; no inference.
 
@@ -272,15 +275,72 @@ def check_rights(
         )
 
     if status == REUSE_ALLOWED_WITH_CONDITIONS:
+        scoped = _matching_grants(
+            source, grants, purpose=purpose, jurisdiction=jurisdiction,
+            as_of=as_of, current=current,
+        )
+        source_grants = tuple(g for g in grants if g.source_id == sid)
+        if source_grants and not scoped:
+            return RightsDecision(
+                decision=RightsGateDecision.DENY,
+                reasons=("REUSE_ALLOWED_WITH_CONDITIONS is scoped; no matching grant; conditions + scope must match",),
+                conditions=conditions, approval_required=False, **base,
+            )
         return RightsDecision(
             decision=RightsGateDecision.ALLOW_WITH_CONDITIONS,
             reasons=("REUSE_ALLOWED_WITH_CONDITIONS: conditions must be met",),
+            conditions=conditions, approval_required=False, **base,
+        )
+
+    # REUSE_ALLOWED — fail-closed scope enforcement.
+    scoped = _matching_grants(
+        source, grants, purpose=purpose, jurisdiction=jurisdiction,
+        as_of=as_of, current=current,
+    )
+    # If scoped grants exist for this source, require a matching grant.
+    source_grants = tuple(g for g in grants if g.source_id == sid)
+    if source_grants:
+        if not scoped:
+            return RightsDecision(
+                decision=RightsGateDecision.DENY,
+                reasons=(
+                    "REUSE_ALLOWED is scoped; no matching grant for "
+                    f"purpose={purpose!r} jurisdiction={jurisdiction!r} as_of={as_of!r}; "
+                    "missing scope information cannot produce unrestricted ALLOW",
+                ),
+                conditions=conditions,
+                approval_required=False,
+                **base,
+            )
+        # unresolved limitations / restrictions block; otherwise scoped ALLOW.
+        extra = tuple(sorted({r for g in scoped for r in g.restrictions}))
+        unresolved = tuple(sorted({u for g in scoped for u in g.unresolved_limitations}))
+        if unresolved:
+            return RightsDecision(
+                decision=RightsGateDecision.DENY,
+                reasons=("unresolved limitations cannot authorize reuse",) + unresolved,
+                conditions=conditions + extra,
+                approval_required=False,
+                **base,
+            )
+        if extra:
+            return RightsDecision(
+                decision=RightsGateDecision.ALLOW_WITH_CONDITIONS,
+                reasons=("REUSE_ALLOWED scoped grant; restrictions apply",),
+                conditions=conditions + extra,
+                approval_required=False,
+                **base,
+            )
+        return RightsDecision(
+            decision=RightsGateDecision.ALLOW,
+            reasons=("REUSE_ALLOWED scoped grant matches source+purpose+jurisdiction+period",),
             conditions=conditions,
             approval_required=False,
             **base,
         )
-
-    # REUSE_ALLOWED
+    # No scoped grant recorded for this source: source-level REUSE_ALLOWED
+    # (not created via apply_rights_review); allow, but still require explicit
+    # purpose context and never override a blocking restriction.
     return RightsDecision(
         decision=RightsGateDecision.ALLOW,
         reasons=("REUSE_ALLOWED",),
@@ -288,6 +348,78 @@ def check_rights(
         approval_required=False,
         **base,
     )
+
+
+def _interval_to_dict(iv: LegalInterval) -> dict:
+    def _d(d):
+        return {"value": (d.value.isoformat() if d.value else None), "precision": d.precision.value,
+                "knowledge": d.knowledge.value, "uncertainty": d.uncertainty, "original_text": d.original_text}
+    return {"start": _d(iv.start), "end": _d(iv.end),
+            "start_inclusive": iv.start_inclusive, "end_inclusive": iv.end_inclusive}
+
+
+def _interval_from_dict(d) -> LegalInterval:
+    if not isinstance(d, dict):
+        return _parse_period(d)
+    from temporal_engine.domain import DateKnowledge, DatePrecision
+    def _ld(x):
+        x = x or {}
+        v = x.get("value")
+        val = date.fromisoformat(v) if isinstance(v, str) else None
+        knowledge = DateKnowledge(x.get("knowledge", "UNKNOWN"))
+        if knowledge == DateKnowledge.KNOWN and val is None:
+            knowledge = DateKnowledge.UNKNOWN
+        return LegalDate(
+            value=val,
+            precision=DatePrecision(x.get("precision", "UNKNOWN")),
+            knowledge=knowledge,
+            uncertainty=x.get("uncertainty"), original_text=x.get("original_text"))
+    return LegalInterval(start=_ld(d.get("start")), end=_ld(d.get("end")),
+                         start_inclusive=d.get("start_inclusive", True), end_inclusive=d.get("end_inclusive", False))
+
+
+def _matching_grants(
+    source: SourceDocument,
+    grants: tuple[RightsGrant, ...],
+    *,
+    purpose: str,
+    jurisdiction: str | None,
+    as_of: date | None,
+    current: datetime,
+) -> tuple[RightsGrant, ...]:
+    """Grants matching source + purpose + jurisdiction + temporal context.
+
+    Missing context (jurisdiction/as_of/purpose) cannot produce a match for
+    a scoped grant.  A source-level REUSE_ALLOWED without a recorded grant
+    is handled separately.
+    """
+    sid = source.source_id
+    out = []
+    for g in grants:
+        if g.source_id != sid:
+            continue
+        if g.proposed_status not in (REUSE_ALLOWED, REUSE_ALLOWED_WITH_CONDITIONS):
+            continue
+        # purpose/permitted-use match (no wildcard; explicit)
+        if not purpose or not g.permitted_use or purpose != g.permitted_use:
+            continue
+        # commercial/redistribution not implicitly permitted
+        if purpose in ("commercial", "redistribution", "redistribute") and purpose != g.permitted_use:
+            continue
+        # jurisdiction must match; missing jurisdiction cannot match a scoped grant
+        if not g.jurisdiction or not jurisdiction or jurisdiction != g.jurisdiction:
+            continue
+        # temporal context: missing as_of cannot match; interval must contain
+        if as_of is None:
+            continue
+        try:
+            inside = g.applicable_period.contains(as_of)
+        except Exception:
+            inside = None
+        if inside is not True:
+            continue
+        out.append(g)
+    return tuple(out)
 
 
 def evaluate_rights(source: SourceDocument, **kwargs) -> RightsDecision:
@@ -409,6 +541,7 @@ class SourceRegistry:
     def __init__(self, sources: Iterable[SourceDocument] = ()) -> None:
         self._sources: dict[str, SourceDocument] = {}
         self._rights_reviews: dict[str, list[RightsReview]] = {}
+        self._rights_grants: dict[str, list[RightsGrant]] = {}
         self._lock = threading.RLock()
         for s in sources:
             self.register(s)
@@ -615,6 +748,26 @@ class SourceRegistry:
             new = _coerce_rights(review.proposed_status)
             updated = self._set_rights(source_id, new)
             self._rights_reviews.setdefault(source_id, []).append(review)
+            # CRITICAL scope: record an explicit scoped grant; NOT global allow.
+            if new in (REUSE_ALLOWED, REUSE_ALLOWED_WITH_CONDITIONS):
+                self._rights_grants.setdefault(source_id, []).append(
+                    RightsGrant(
+                        source_id=source_id,
+                        review_id=review.review_id,
+                        permitted_use=review.permitted_use or "",
+                        jurisdiction=review.jurisdiction or "",
+                        applicable_period=_parse_period(review.applicable_period),
+                        restrictions=tuple(review.restrictions),
+                        unresolved_limitations=tuple(review.unresolved_limitations),
+                        proposed_status=new,
+                        evidence_ids=tuple(review.evidence_ids),
+                        evidence_integrity=tuple(review.evidence_integrity),
+                        reviewer_id=review.reviewer_id,
+                        reviewer_authority=review.reviewer_authority,
+                        reviewer_role=review.reviewer_role,
+                        approval_id=review.approval_id,
+                    )
+                )
             return updated
 
     set_rights = set_rights_status
@@ -623,15 +776,129 @@ class SourceRegistry:
         """Append-only review history (nothing deleted)."""
         return tuple(self._rights_reviews.get(source_id, ()))
 
+    def rights_grants(self, source_id: str) -> tuple[RightsGrant, ...]:
+        return tuple(self._rights_grants.get(source_id, ()))
+
+    def snapshot(self) -> dict:
+        """Durable state: sources + append-only reviews + scoped grants."""
+        import dataclasses
+        return {
+            "sources": [dataclasses.asdict(s) for s in self._sources.values()],
+            "rights_reviews": {k: [dataclasses.asdict(r) for r in v] for k, v in self._rights_reviews.items()},
+            "rights_grants": {k: [g.to_dict() for g in v] for k, v in self._rights_grants.items()},
+        }
+
+    @classmethod
+    def from_snapshot(cls, snap: dict) -> "SourceRegistry":
+        """Restore incl. scoped grants; scoped grants do NOT become global."""
+        reg = cls()
+        # register sources without rights mutation
+        for sd in snap.get("sources", []):
+            src = _source_from_dict(sd)
+            reg._sources[src.source_id] = src
+        reg._rights_reviews = {k: list(v) for k, v in snap.get("rights_reviews", {}).items()}
+        reg._rights_grants = {k: [RightsGrant.from_dict(g) for g in v] for k, v in snap.get("rights_grants", {}).items()}
+        return reg
+
     # -- rights gate ------------------------------------------------------
     def check_rights(
         self, source_id: str, *, purpose: str = "import", approval: Approval | None = None,
-        now: datetime | None = None,
+        now: datetime | None = None, **kwargs,
     ) -> RightsDecision:
-        return check_rights(self.get(source_id), purpose=purpose, approval=approval, now=now)
+        return check_rights(
+            self.get(source_id), purpose=purpose, approval=approval, now=now,
+            jurisdiction=kwargs.pop("jurisdiction", None),
+            as_of=kwargs.pop("as_of", None),
+            grants=tuple(self._rights_grants.get(source_id, ())),
+        )
 
     def rights_gate(self, source_id: str, **kwargs) -> RightsDecision:
         return self.check_rights(source_id, **kwargs)
+
+
+@dataclass(frozen=True)
+class RightsGrant:
+    """A scoped, recorded permission linked to an authorized RightsReview.
+
+    A grant is NOT global `REUSE_ALLOWED`: reuse is allowed only when the
+    requested source, purpose, jurisdiction, and temporal context match, no
+    restriction blocks, and no unresolved limitation exists.  A scoped grant
+    never silently becomes unrestricted permission.
+    """
+
+    source_id: str
+    review_id: str
+    permitted_use: str
+    jurisdiction: str
+    applicable_period: LegalInterval
+    restrictions: tuple[str, ...] = ()
+    unresolved_limitations: tuple[str, ...] = ()
+    proposed_status: RightsStatus = REUSE_ALLOWED
+    evidence_ids: tuple[str, ...] = ()
+    evidence_integrity: tuple[str, ...] = ()
+    reviewer_id: str = ""
+    reviewer_authority: str = ""
+    reviewer_role: str = ""
+    approval_id: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.applicable_period, LegalInterval):
+            object.__setattr__(self, "applicable_period", _parse_period(self.applicable_period))
+
+    def to_dict(self) -> dict:
+        return {
+            "source_id": self.source_id, "review_id": self.review_id,
+            "permitted_use": self.permitted_use, "jurisdiction": self.jurisdiction,
+            "applicable_period": _interval_to_dict(self.applicable_period),
+            "restrictions": list(self.restrictions),
+            "unresolved_limitations": list(self.unresolved_limitations),
+            "proposed_status": self.proposed_status.value,
+            "evidence_ids": list(self.evidence_ids),
+            "evidence_integrity": list(self.evidence_integrity),
+            "reviewer_id": self.reviewer_id, "reviewer_authority": self.reviewer_authority,
+            "reviewer_role": self.reviewer_role, "approval_id": self.approval_id,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RightsGrant":
+        return cls(
+            source_id=d["source_id"], review_id=d["review_id"],
+            permitted_use=d.get("permitted_use", ""), jurisdiction=d.get("jurisdiction", ""),
+            applicable_period=_interval_from_dict(d.get("applicable_period")),
+            restrictions=tuple(d.get("restrictions", ())),
+            unresolved_limitations=tuple(d.get("unresolved_limitations", ())),
+            proposed_status=RightsStatus(d.get("proposed_status", "REUSE_ALLOWED")),
+            evidence_ids=tuple(d.get("evidence_ids", ())),
+            evidence_integrity=tuple(d.get("evidence_integrity", ())),
+            reviewer_id=d.get("reviewer_id", ""), reviewer_authority=d.get("reviewer_authority", ""),
+            reviewer_role=d.get("reviewer_role", ""), approval_id=d.get("approval_id", ""),
+        )
+
+
+def _parse_period(value) -> LegalInterval:
+    """Best-effort typed temporal scope; never silently unrestricted."""
+    if isinstance(value, LegalInterval):
+        return value
+    if isinstance(value, str) and value.strip():
+        # e.g. "2026+", "2026..2030", "2026"; conservative fallback UNKNOWN.
+        s = value.strip()
+        try:
+            if s.endswith("+"):
+                y = s[:-1].strip()
+                return LegalInterval(start=LegalDate.known(date(int(y), 1, 1)), end=LegalDate.not_applicable())
+            if ".." in s:
+                a, b = s.split("..", 1)
+                return LegalInterval(
+                    start=LegalDate.known(date(int(a.strip()), 1, 1)),
+                    end=LegalDate.known(date(int(b.strip()), 12, 31)),
+                    end_inclusive=True,
+                )
+            y = int(s)
+            return LegalInterval(start=LegalDate.known(date(y, 1, 1)), end=LegalDate.known(date(y, 12, 31)), end_inclusive=True)
+        except (ValueError, TypeError):
+            pass
+    # Unknown/invalid scope cannot become unrestricted: indeterminate interval.
+    return LegalInterval(start=LegalDate.unknown(), end=LegalDate.unknown())
 
 
 @dataclass(frozen=True)
@@ -682,9 +949,37 @@ class RightsReview:
             raise ValueError("RightsReview requires an approval/authorization reference")
         if not self.evidence_ids:
             raise ValueError("RightsReview requires at least one evidence id")
+        if not self.evidence_integrity:
+            raise RightsTransitionError("RightsReview requires evidence integrity references (not claimed verified)")
 
 
 def _require_any_action(approval: Approval, target_id: str, now: datetime | None) -> None:
     """Require a valid explicit approval matching target (action flexible)."""
     if not approval.is_valid(target_id=target_id, now=now):
         raise ApprovalRequiredError(f"valid explicit approval required for target {target_id!r}")
+
+
+def _source_from_dict(d: dict) -> SourceDocument:
+    """Rebuild immutable SourceDocument from a snapshot dict (synthetic-only)."""
+    import dataclasses
+    fields = {f.name for f in dataclasses.fields(SourceDocument)}
+    kwargs = {k: v for k, v in d.items() if k in fields}
+    # nested coverage_period
+    cp = kwargs.get("coverage_period")
+    if isinstance(cp, dict):
+        kwargs["coverage_period"] = _interval_from_dict(cp)
+    # re-tuple sequence fields
+    for k in ("reuse_restrictions", "redistribution_restrictions", "supporting_evidence", "documented_rights", "rights_evidence"):
+        if k in kwargs and isinstance(kwargs[k], list):
+            kwargs[k] = tuple(kwargs[k])
+    # `RightsStatus` coercion for license + commercial
+    if "license_or_rights_status" in kwargs and isinstance(kwargs["license_or_rights_status"], str):
+        kwargs["license_or_rights_status"] = _coerce_rights(kwargs["license_or_rights_status"])
+    if "commercial_use_status" in kwargs and isinstance(kwargs["commercial_use_status"], str):
+        kwargs["commercial_use_status"] = _coerce_rights(kwargs["commercial_use_status"])
+    if "source_type" in kwargs and isinstance(kwargs["source_type"], str):
+        kwargs["source_type"] = SourceType(kwargs["source_type"])
+    if "verification_status" in kwargs and isinstance(kwargs["verification_status"], str):
+        from temporal_engine.domain import EvidenceVerificationStatus
+        kwargs["verification_status"] = EvidenceVerificationStatus(kwargs["verification_status"])
+    return SourceDocument(**kwargs)
