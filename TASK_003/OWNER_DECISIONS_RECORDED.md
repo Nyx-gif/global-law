@@ -44,3 +44,55 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: official rec
 - Conversation record, 2026-12-01: owner selected "adopt all 12 recommendations" for the decision question covering the 12-category table.
 - Recommendation basis: `OWNER_DECISIONS_BATCH.md` recommended defaults; `TASK_002/BUILD_VS_REUSE_ANALYSIS.md`; `TASK_003/REUSE_AND_BUILD_DECISIONS.md`.
 - Confidence: the *record* is `VERIFIED`; the recommendations were `ASSUMED` until this record, and are owner-approved as of 2026-12-01.
+
+---
+
+## Append-only dated clarification — 2026-12-01 (TASK 003-A Final Owner Decisions)
+
+> This entry **appends**; it does not erase the historical record above. Where
+> previous wording is ambiguous, it is **clarified**, not silently overwritten.
+
+### OD-RIGHTS — Owner clarification: official public sources, evidence submission, prohibition and reassessment
+
+Source: TASK 003-A Final Closure master execution prompt, owner-approved 2026-12-01. **Historical note:** recorded `OD-RIGHTS` row 2 says "`REUSE_PROHIBITED` cannot be overridden" and `OD-RIGHTS-008` says it cannot be overridden; this clarifies scope. It does **not** mean `REUSE_PROHIBITED` can be bypassed.
+
+Owner-confirmed:
+
+1. Legal/intellectual materials were researched and downloaded by the owner.
+2. Owner-identified sources are official sources and publicly accessible.
+3. Owner can supply source URLs, original documents, and additional evidence when required.
+4. This owner statement is preserved as **provenance + owner attestation**; it is **not** a substitute for recording source identity, publication, applicable terms, and evidence.
+5. **Public accessibility and official publication do NOT imply unrestricted commercial reuse.**
+6. **Absence of a separate licence document does NOT imply permanent/irreversible `REUSE_PROHIBITED`.**
+7. **Source-by-source** rights assessment with evidence, scope, applicable period, conditions, reviewer decision.
+8. Owner may submit additional rights documents/evidence at any time.
+9. **Submission of a document does not automatically change rights status.**
+10. New evidence is assessable via a documented, auditable **RightsReview**.
+11. `REUSE_PROHIBITED` blocks reuse within its recorded scope. **Not** bypassable by ordinary user, administrator, or generic approval.
+12. `REUSE_PROHIBITED` is **not irreversible for all time**. Reassessment requires a **separate authorized review** on relevant new evidence.
+13. Change to `REUSE_ALLOWED` requires a **recorded, authorized decision** establishing source, permitted use, scope, conditions, effective period.
+14. **Incomplete, conflicting, expired, irrelevant, or out-of-scope evidence cannot lift a restriction.**
+15. **All previous decisions, evidence, and review history remain preserved.**
+16. Until a new decision is formally recorded, the existing restriction remains effective.
+
+Implementation distinction: not a blanket licence for every source; not classify all owner-collected sources prohibited for lack of a licence; represent actual evidence + uncertainty; preserve reassessment; **no scraping / paywall bypass / unauthorized access**; no real source data imported now. **Does not** change `check_rights` `REUSE_PROHIBITED → DENY` (cannot bypass reuse); reassessment is a distinct authorized rights-mutation step, not a reuse bypass. **Supersedes/Clarifies** any code/doc phrasing `REUSE_PROHIBITED` terminal/irreversible; **not** "always `REUSE_ALLOWED`"; not blanket production reuse.
+
+### OD-MODEL — Owner approval: external AI model providers
+
+Source: TASK 003-A Final Closure master execution prompt, owner-approved 2026-12-01.
+
+Owner approves **external AI model providers as an allowed architectural capability.** Recorded as owner-approved direction.
+
+Implementation requirements:
+1. External providers supported through controlled provider interfaces/config.
+2. Provider selection **configurable; not hardwired** to one vendor.
+3. Preserve provider identity, model identity, request purpose, applicable config/version where relevant.
+4. Provider approval **≠** unrestricted disclosure of confidential legal data.
+5. Client case files, privileged communications, confidential matter documents, personal data, sensitive material **must not** be sent externally unless applicable security/privacy/contractual/authorization/data-protection requirements + explicit authorization are satisfied.
+6. **Synthetic, public, or appropriately de-identified** data for testing.
+7. **Do not train external models on client data.**
+8. **Ability to disable external providers + provider-specific policies.**
+9. **Not** authorize production deployment or real client-data processing.
+10. **Does NOT introduce LLM orchestration, RAG, embeddings, or chatbot into the Temporal Legal Intelligence Engine itself.**
+
+The engine remains an **independent temporal legal data service**; any future consumer may use its documented API under separately approved integration controls. **No external-provider execution capability is added by this decision.** This task adds only the policy/config record + consistency reconciliation, not a new LLM subsystem.
