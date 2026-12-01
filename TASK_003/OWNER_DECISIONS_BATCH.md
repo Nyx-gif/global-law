@@ -4,6 +4,8 @@ Kind: descriptive. Audience: owner. Purpose: single batch; no repeated questions
 
 Only truly blocking items block relevant workstream. Synthetic foundation complete. No routine engineering decision included. `UNKNOWN` not silently chosen. `NO REAL DATA IMPORT`. `NOT PRODUCTION`. `SYNTHETIC`.
 
+Status: all 12 category recommendations adopted by the owner on 2026-12-01; recorded in `OWNER_DECISIONS_RECORDED.md`. This file remains the question set and recommendation basis.
+
 ## Fields per question
 
 Decision ID, exact question, why matters, options, recommended default, cost of wrong choice, deferrable?, what can implement before, latest stage required, reversible later?, class. `PARTIALLY_VERIFIED` current. `ASSUMED` recommended not owner approval. `VERIFIED`. `UNKNOWN`. `BLOCKED`. `SYNTHETIC`.
@@ -119,4 +121,4 @@ Decision ID, exact question, why matters, options, recommended default, cost of 
 
 ## `OWNER_DATA_AND_EVIDENCE_GATE`
 
-No additional implementation asked. Stop real-data-dependent work; synthetic foundation ready. `PROJECT_STAGE=OWNER_DATA_AND_EVIDENCE_GATE`. `PROJECT_STATUS=READY_FOR_OWNER_INPUT`. `ACCEPT_WITH_CONDITIONS`. not production. no merge. no TASK 004. `NEXT_STAGE_HANDOFF`. `OWNER_DATA_REQUIREMENTS`. `NO REAL DATA`. `NO REAL RIGHTS`. `NO REAL EVIDENCE`. `NOT PRODUCTION`.
+No additional implementation asked. Stop real-data-dependent work; synthetic foundation ready. All 12 category decisions recorded 2026-12-01 in `OWNER_DECISIONS_RECORDED.md`. `PROJECT_STAGE=OWNER_DATA_AND_EVIDENCE_GATE`. `PROJECT_STATUS=OWNER_DECISIONS_RECORDED_WAITING_FOR_DATA_RIGHTS_AND_REVIEW`. `ACCEPT_WITH_CONDITIONS`. not production. no merge. no TASK 004. `NEXT_STAGE_HANDOFF`. `OWNER_DATA_REQUIREMENTS`. `NO REAL DATA`. `NO REAL RIGHTS`. `NO REAL EVIDENCE`. `NOT PRODUCTION`.

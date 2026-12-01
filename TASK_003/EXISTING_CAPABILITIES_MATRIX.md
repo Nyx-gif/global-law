@@ -68,6 +68,7 @@ Status: `EXISTS_AND_VERIFIED`, `EXISTS_BUT_UNVERIFIED`, `PARTIALLY_IMPLEMENTED`,
 | Deployment package | `MISSING` + `BLOCKED_BY_OWNER` | no production infrastructure | no deployment |
 | Operational runbook | `EXISTS_AND_VERIFIED` | `TASK_003/OPERATIONAL_RUNBOOK.md` | synthetic scope; owner-only ops listed as out of scope |
 | Security assessment | `EXISTS_AND_VERIFIED` | `TASK_003/SECURITY_ASSESSMENT.md` | no pentest, no production claim; gaps listed |
+| Owner decisions (12 categories) | `EXISTS_AND_VERIFIED` | `TASK_003/OWNER_DECISIONS_RECORDED.md` | recorded 2026-12-01; data, rights and review still open |
 | Production readiness | `MISSING` + `BLOCKED_BY_DATA` + `BLOCKED_BY_OWNER` | no real data, no production tests | not claimed |
 | Real Egyptian Golden Cases | `BLOCKED_BY_DATA` | synthetic 20 cases only | no real golden cases fabricated |
 | RAG integration | `MISSING` + `BLOCKED_BY_OWNER` | excluded | no production RAG before gate |

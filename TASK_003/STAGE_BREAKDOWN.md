@@ -53,10 +53,10 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: translate Ma
 
 ### Stage 5 architecture selection and owner decisions
 
-1. Choose working `Option B`. `IMPLEMENT_WITH_REVERSIBLE_DEFAULT`.
+1. Choose `Option B`. Owner-adopted 2026-12-01, `OWNER_DECISIONS_RECORDED`. `VERIFIED`.
 2. Do not irreversibly lock DB, bitemporal details, source rights, API. `IMPLEMENTED`.
 3. Consolidated `OWNER_DECISIONS_BATCH`. `IMPLEMENTED`.
-4. Owner approval required for production, real data, final DB, full bitemporal, production API. `DEFER_TO_OWNER`.
+4. Owner decisions: all 12 categories recorded 2026-12-01 (`OWNER_DECISIONS_RECORDED`). Production, real data, final DB, full bitemporal and production API remain gated on external evidence, not on decisions: `BLOCKED_BY_EXTERNAL_DATA`, `BLOCKED_BY_LEGAL_RIGHTS`, `BLOCKED_BY_SECURITY_OR_AUTHORIZATION`.
 5. ADR log. `IMPLEMENTED` in `TASK_003/ADR`.
 6. Outputs `DOMAIN_MODEL`, `TEMPORAL_SEMANTICS`, `STORAGE_AND_MIGRATION_DESIGN`, `API_CONTRACT`. `IMPLEMENTED`.
 7. No `main` changes; PR separate. `IMPLEMENTED`.
@@ -158,7 +158,7 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: translate Ma
 
 ## Master roadmap execution map
 
-`1 Discovery`, `2 Evaluation`, `3 Owner Gate`, `4 Data Foundation`, `5 Engine Development`, `6 Validation`, `7 Release Gate`. TASK 003 implements reversible parts of 4-6 without claiming 3/7 complete. Parallel tracks: Repository Benchmark, Egyptian Data Research, Rights, Engine, Domain Modeling, Normalization. No broad import or final architecture before owner data. No exclusions violated.
+`1 Discovery`, `2 Evaluation`, `3 Owner Gate` (decisions recorded 2026-12-01, `OWNER_DECISIONS_RECORDED`), `4 Data Foundation`, `5 Engine Development`, `6 Validation`, `7 Release Gate`. TASK 003 implements reversible parts of 4-6; gates 3 (evidence half) and 7 remain open. Parallel tracks: Repository Benchmark, Egyptian Data Research, Rights, Engine, Domain Modeling, Normalization. No broad import or final architecture before owner data. No exclusions violated.
 
 ## Actual evidence rule
 
