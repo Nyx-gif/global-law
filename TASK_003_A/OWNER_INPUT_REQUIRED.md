@@ -9,13 +9,23 @@ Context. The 12 owner-decision categories in
 `TASK_003/OWNER_DECISIONS_BATCH.md` were **adopted on 2026-12-01**
 (`TASK_003/OWNER_DECISIONS_RECORDED.md`, 73 codes) —
 `PROJECT_STATUS=OWNER_DECISIONS_RECORDED_WAITING_FOR_DATA_RIGHTS_AND_REVIEW`.
-Engineering on `work/temporal-engine-foundation` (TASK 003-A Phases 00–08,
-not pushed, PR #2 not merged) is synthetic-only and independently green:
-**engine suite `Ran 192 tests / OK`; full repository suite `Ran 638 tests /
-OK (skipped=159, expected failures=2)`; `compileall` rc=0**; no production
-claims. What remains is **concrete owner evidence and explicit approvals**,
-not engineering. The gate **`OWNER_DATA_AND_EVIDENCE_GATE`** holds any
-real-data / production work. Cross-references: OD codes
+
+**Engineering state (distinct facts, not a blocker):**
+- **committed locally** on `work/temporal-engine-foundation`;
+- **pushed to the owner's fork `origin/work/temporal-engine-foundation`**
+  (nothing published to upstream `lexifina/global-law`; `main` unchanged;
+  PR #1 untouched);
+- **PR review state:** PR #2 (`Nyx-gif/global-law`) is **open**, base
+  `main`, head `work/temporal-engine-foundation`; **not merged**, no
+  auto-merge, not closed;
+- **merge state:** **not merged** (no claim of merge-readiness for
+  automatic merging; see `FINAL_CLOSURE_REPORT.md`);
+- **production authorization state:** **none** — not production-ready, no
+  real data, no production auth, no production DB, no legal authenticity;
+- **external/owner blockers:** concrete data, rights evidence, authorized
+  reviewer, production approvals remain below; `OWNER_DATA_AND_EVIDENCE_GATE`
+  holds any real-data / production work. See `FINAL_CLOSURE_REPORT.md`
+  for exact test evidence. Cross-references: OD codes
 (`TASK_003/OWNER_DECISIONS_BATCH.md`), `TASK_003/OWNER_DATA_REQUIREMENTS.md`,
 `TASK_003_A/03_OWNER_DECISION_TRACEABILITY.md`, phase docs `04_`–`08_`.
 
@@ -143,11 +153,14 @@ deletion only via authorized workflow; legal hold honored
 **(b) Evidence.** `DEFAULT_VARIANT_KIND="RETAIN_INDEFINITE"` (no
 `"permanent"`; schema + amendments + domain aligned);
 `RetentionPolicy`/`RetentionRule`/`RetentionClass`/`RetentionMode`;
-`RETAIN_INDEFINITE|RETAIN_UNTIL|LEGAL_HOLD`; `action_for` **decides only**
+`UNSPECIFIED|RETAIN_INDEFINITE|RETAIN_UNTIL|LEGAL_HOLD`; `action_for` **decides only**
 → `RETAIN`/`ELIGIBLE_FOR_AUTHORIZED_DELETION`, **never deletes**; legal hold
-wins; `DEFAULT_RETENTION_POLICY` retains `EVIDENCE`+`AUDIT`; append-only
+wins; `DEFAULT_RETENTION_POLICY`=`default-no-automatic-deletion` (originals
+always retained + evidence+audit retained + not silently destroyed +
+DERIVED/CORRECTION no-rule conservative + **not** owner-approved indefinite
+for every class; durations owner/legal OD-RET-002); append-only
 triggers; no delete path in engine; `tests/test_owner_decisions.py`
-`RetentionTests`. `OWNER_DECISIONS_RECORDED.md` decision 4. **No owner
+`RetentionTests` + `tests/test_retention_policy.py`. `OWNER_DECISIONS_RECORDED.md` decision 4. **No owner
 retention policy values, legal-hold administration, backup/archive policy,
 or authorized-deletion workflow supplied.**
 **(c) Blocked.** Production retention periods, legal holds, backup/restore,
