@@ -6,14 +6,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-
-# Tests create throwaway git repositories and commit; provide a neutral
-# identity so `git commit` works in the runner (no user secrets used).
-env:
-  GIT_AUTHOR_NAME: "github-actions[bot]"
-  GIT_AUTHOR_EMAIL: "github-actions[bot]@users.noreply.github.com"
-  GIT_COMMITTER_NAME: "github-actions[bot]"
-  GIT_COMMITTER_EMAIL: "github-actions[bot]@users.noreply.github.com"
 jobs:
   checks:
     runs-on: ubuntu-22.04  # Python 3.9 unavailable on ubuntu-latest (Ubuntu 26.04); pin for setup-python 3.9 leg
@@ -28,6 +20,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # Tests create throwaway git repositories and commit; a global identity
+      # lets `git commit` work. `git config` (not env) so per-command `-c
+      # user.name=` in tests still wins. No user secrets used.
+      - name: Configure neutral git identity
+        run: |
+          git config --global user.name "Lexifina"
+          git config --global user.email "lexifina@users.noreply.github.com"
       - name: Tests
         run: python -m unittest discover -s tests -v
       - name: Pins move only forward
