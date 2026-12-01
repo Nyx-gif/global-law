@@ -352,7 +352,7 @@ class FileConnectorSymlinkTests(unittest.TestCase):
             names = [r.name for r in conn.list_documents()]
             self.assertNotIn("link.txt", names)
             from temporal_engine.security import PathTraversalError
-            with self.assertRaises((PathTraversalError, Exception)):
+            with self.assertRaises(PathTraversalError):
                 conn.fetch(SourceDocumentRef(source_id=conn.source_id, locator="link.txt", name="link.txt"))
 
 

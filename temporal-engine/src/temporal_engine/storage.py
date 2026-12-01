@@ -45,7 +45,7 @@ class Storage(Protocol):
 
 
 def _redact_details(details: dict) -> dict:
-    return {k: redact_secrets(str(v)) for k, v in details.items()}
+    return {redact_secrets(str(k)): redact_secrets(str(v), include_pii_email=True) for k, v in details.items()}
 
 
 def _json_default(value: Any) -> Any:
@@ -335,7 +335,7 @@ class SQLiteStorage:
         with self.connection:
             self.connection.execute(
                 "INSERT INTO audit_records(audit_id, actor, action, target_id, occurred_at, details, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (record.audit_id, redact_secrets(record.actor), redact_secrets(record.action), redact_secrets(record.target_id), _iso_dt(record.occurred_at), _json(_redact_details(dict(record.details))), (redact_secrets(record.tenant_id) if record.tenant_id else None)),
+                (redact_secrets(record.audit_id), redact_secrets(record.actor, include_pii_email=True), redact_secrets(record.action, include_pii_email=True), redact_secrets(record.target_id, include_pii_email=True), _iso_dt(record.occurred_at), _json(_redact_details(dict(record.details))), (redact_secrets(record.tenant_id) if record.tenant_id else None)),
             )
 
     def audit_records(self) -> tuple[AuditRecord, ...]:

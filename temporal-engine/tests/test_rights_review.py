@@ -238,3 +238,48 @@ class AuthorizedRightsReviewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RightsMutationHardeningTests(unittest.TestCase):
+    """F-A3-1/F-A3-2: no rights bypass via update / re-register / unregister."""
+
+    def test_update_cannot_change_rights(self) -> None:
+        reg = prohibited_registry()
+        with self.assertRaises(Exception):
+            reg.update("A", license_or_rights_status=REUSE_ALLOWED)
+        self.assertEqual(reg.get("A").license_or_rights_status, REUSE_PROHIBITED)
+        self.assertFalse(check_rights(reg.get("A")).can_proceed)
+        self.assertEqual(len(reg.rights_reviews("A")), 0)
+
+    def test_update_cannot_change_commercial_use(self) -> None:
+        reg = prohibited_registry()
+        with self.assertRaises(Exception):
+            reg.update("A", commercial_use_status=REUSE_ALLOWED)
+        self.assertEqual(reg.get("A").license_or_rights_status, REUSE_PROHIBITED)
+
+    def test_update_non_rights_field_ok(self) -> None:
+        reg = prohibited_registry()
+        reg.update("A", source_name="renamed")
+        self.assertEqual(reg.get("A").source_name, "renamed")
+        self.assertEqual(reg.get("A").license_or_rights_status, REUSE_PROHIBITED)
+
+    def test_register_allow_duplicate_cannot_overwrite_rights(self) -> None:
+        reg = prohibited_registry()
+        with self.assertRaises(Exception):
+            reg.register(source(REUSE_ALLOWED), allow_duplicate=True)
+        with self.assertRaises(Exception):
+            reg.add(source(REUSE_ALLOWED), allow_duplicate=True)  # type: ignore[call-arg]
+        self.assertEqual(reg.get("A").license_or_rights_status, REUSE_PROHIBITED)
+        self.assertFalse(check_rights(reg.get("A")).can_proceed)
+
+    def test_unregister_prohibited_cannot_bypass(self) -> None:
+        reg = prohibited_registry()
+        with self.assertRaises(Exception):
+            reg.unregister("A")
+        with self.assertRaises(Exception):
+            reg.remove("A")
+        self.assertEqual(reg.get("A").license_or_rights_status, REUSE_PROHIBITED)
+
+    def test_register_allow_duplicate_same_rights_ok(self) -> None:
+        reg = prohibited_registry()
+        reg.register(source(REUSE_PROHIBITED), allow_duplicate=True)  # same rights
+        self.assertEqual(reg.get("A").license_or_rights_status, REUSE_PROHIBITED)

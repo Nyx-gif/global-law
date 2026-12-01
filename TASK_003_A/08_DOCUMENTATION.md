@@ -60,7 +60,7 @@ implemented and tested behavior:
 
 ## Verification
 
-- Engine suite: `Ran 270 tests / OK`.
+- Engine suite: `Ran 276 tests / OK`.
 - Full suite: `Ran 638 tests / OK (skipped=159, expected failures=2)`.
 - `compileall` rc=0.
 

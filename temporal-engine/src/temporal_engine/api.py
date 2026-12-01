@@ -73,6 +73,11 @@ class ApiResponse:
     request_id: str | None = None
 
 
+def _known_action(action: object) -> bool:
+    # B1-F01: isinstance first; never `not in KNOWN_ACTIONS` on unhashable.
+    return isinstance(action, str) and bool(action) and action in KNOWN_ACTIONS
+
+
 #: Known actions; anything else is denied even before the authorizer runs.
 KNOWN_ACTIONS = frozenset({
     "retrieve_instrument",
@@ -134,8 +139,8 @@ class ApiService:
             allowed, reason = False, "missing authorization context"
         elif self.authorizer is None:
             allowed, reason = False, "no authorizer configured (default deny)"
-        elif not isinstance(action, str) or not action or not target_id or action not in KNOWN_ACTIONS:
-            allowed, reason = False, "unknown action" if action not in KNOWN_ACTIONS else "unknown action or empty target"
+        elif not target_id or not isinstance(target_id, str) or not _known_action(action):
+            allowed, reason = False, "unknown action" if not _known_action(action) else "unknown action or empty target"
         else:
             try:
                 authorizer_result = self.authorizer.authorize(context, action, target_id)

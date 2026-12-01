@@ -99,13 +99,13 @@ path containment + size cap + read-only + no symlink; ZIP no `extractall`
 obeyed; no tracked `.pyc`; `dependencies=[]`; synthetic-only; SHA-256≠
 authenticity; `OFFICIAL_PRIMARY` evidence; `RIGHTS_UNKNOWN`; no
 scraping/paywall; no production claims. Synthetic-only `synthetic_only`
-enforced. `REUSE_PROHIBITED` terminal. **Remaining low/info** recorded in
+enforced. `REUSE_PROHIBITED` blocks reuse within scope; not bypassable; NOT irreversible — reassess only via authorized evidence-backed `RightsReview` (`apply_rights_review`); `check_rights` still `DENY` while prohibited; history preserved. **Remaining low/info** recorded in
 `06_*` + this report.
 
 ## 9. Verification evidence (exact, not fabricated)
 Snapshot at test time; final exact SHA + timings in task response:
 - Engine: `cd temporal-engine && PYTHONPATH=src python3 -m unittest
-  discover -s tests` → **`Ran 270 tests / OK`.**
+  discover -s tests` → **`Ran 276 tests / OK`.**
 - Full: `PYTHONPATH=temporal-engine/src python3 -m unittest discover -s
   tests` (repo root) → **`Ran 638 tests / OK (skipped=159, expected
   failures=2)`.**

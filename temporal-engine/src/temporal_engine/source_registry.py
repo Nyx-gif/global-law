@@ -417,10 +417,19 @@ class SourceRegistry:
     def register(self, source: SourceDocument, *, allow_duplicate: bool = False) -> SourceDocument:
         _validate_source(source)
         with self._lock:
-            if source.source_id in self._sources and not allow_duplicate:
-                raise DuplicateSourceError(f"source already registered: {source.source_id!r}")
+            if source.source_id in self._sources:
+                if not allow_duplicate:
+                    raise DuplicateSourceError(f"source already registered: {source.source_id!r}")
+                # F-A3-2: re-register cannot silently overwrite rights/status;
+                # rights changes go through set_rights_status/apply_rights_review.
+                existing = self._sources[source.source_id]
+                if _coerce_rights(existing.license_or_rights_status) != _coerce_rights(source.license_or_rights_status):
+                    raise SourceRegistryError(
+                        "cannot change license_or_rights_status via register(allow_duplicate); "
+                        "use set_rights_status or apply_rights_review"
+                    )
             self._sources[source.source_id] = source
-        return source
+            return source
 
     add = register
 
@@ -428,6 +437,13 @@ class SourceRegistry:
         with self._lock:
             if source_id not in self._sources:
                 raise UnknownSourceError(source_id)
+            # F-A3-2: cannot silently drop a prohibited source to re-register;
+            # preserve rights-review history.
+            if _coerce_rights(self._sources[source_id].license_or_rights_status) == REUSE_PROHIBITED:
+                raise SourceRegistryError(
+                    "cannot unregister a REUSE_PROHIBITED source to bypass rights; "
+                    "reassess via apply_rights_review"
+                )
             return self._sources.pop(source_id)
 
     remove = unregister
@@ -481,11 +497,27 @@ class SourceRegistry:
     # -- mutation ---------------------------------------------------------
     def update(self, source_id: str, **changes) -> SourceDocument:
         with self._lock:
+            # F-A3-1: rights status cannot be changed here; no approval,
+            # no RightsReview, no transition check, no history. Use
+            # set_rights_status / apply_rights_review.
+            if "license_or_rights_status" in changes or "commercial_use_status" in changes:
+                raise SourceRegistryError(
+                    "rights fields cannot be set via update; "
+                    "use set_rights_status or apply_rights_review"
+                )
             current = self.get(source_id)
             new = replace(current, **changes)
             _validate_source(new)
             self._sources[source_id] = new
             return new
+
+    def _set_rights(self, source_id: str, new: RightsStatus) -> SourceDocument:
+        """Internal rights setter; only called after full policy checks."""
+        current = self.get(source_id)
+        updated = replace(current, license_or_rights_status=_coerce_rights(new))
+        _validate_source(updated)
+        self._sources[source_id] = updated
+        return updated
 
     def set_rights_status(
         self,
@@ -527,7 +559,7 @@ class SourceRegistry:
                 )
             _require_any_action(approval, source_id, now)
 
-        return self.update(source_id, license_or_rights_status=new)
+        return self._set_rights(source_id, new)
 
     def apply_rights_review(self, source_id: str, review: RightsReview, approval: Approval) -> SourceDocument:
         """Apply an authorized, evidence-backed :class:`RightsReview`.
@@ -569,15 +601,15 @@ class SourceRegistry:
                 raise RightsTransitionError("evidence integrity references are required")
             # no automatic approval; no ordinary-user bypass of prohibition
             if cur == REUSE_PROHIBITED and review.proposed_status in RIGHTS_ALLOWING_REUSE:
-                if not review.permitted_use or not review.jurisdiction:
+                if not review.permitted_use or not review.jurisdiction or not review.applicable_period:
                     raise RightsTransitionError(
-                        "clearing REUSE_PROHIBITED requires scoped permitted_use + jurisdiction"
+                        "clearing REUSE_PROHIBITED requires scoped permitted_use + jurisdiction + applicable_period"
                     )
                 if review.proposed_status == REUSE_ALLOWED and review.restrictions:
                     # restrictions allowed, but must be recorded; not blanket
                     pass
             new = _coerce_rights(review.proposed_status)
-            updated = self.update(source_id, license_or_rights_status=new)
+            updated = self._set_rights(source_id, new)
             self._rights_reviews.setdefault(source_id, []).append(review)
             return updated
 
