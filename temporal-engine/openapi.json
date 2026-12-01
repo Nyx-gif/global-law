@@ -1,0 +1,738 @@
+{
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ApiResponse": {
+        "properties": {
+          "api_version": {
+            "type": "string"
+          },
+          "data": {},
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "type": "array"
+          },
+          "evidence_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/Page"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "uncertainty": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Page": {
+        "properties": {
+          "limit": {
+            "default": 50,
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "tenantHeader": {
+        "in": "header",
+        "name": "X-Tenant-ID",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Standalone independent temporal legal API. No direct database access. No production readiness.",
+    "title": "Temporal Legal Intelligence Engine",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/citations/{citation_id}": {
+      "get": {
+        "operationId": "retrieveCitationReferences",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "citation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/limit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve citation references"
+      }
+    },
+    "/v1/evidence/{version_id}": {
+      "get": {
+        "operationId": "retrieveSourceEvidence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve source evidence"
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "ok"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          }
+        }
+      }
+    },
+    "/v1/instruments/{instrument_id}": {
+      "get": {
+        "operationId": "retrieveLegalInstrument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "instrument_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve legal instrument"
+      }
+    },
+    "/v1/provisions/{provision_id}": {
+      "get": {
+        "operationId": "retrieveLegalProvision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provision_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "legal_date",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve legal provision"
+      }
+    },
+    "/v1/provisions/{provision_id}/amendments": {
+      "get": {
+        "operationId": "retrieveAmendmentHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provision_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/limit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve amendment history"
+      }
+    },
+    "/v1/provisions/{provision_id}/at": {
+      "get": {
+        "operationId": "retrieveProvisionAtLegalDate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provision_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "legal_date",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve provision at legal date"
+      }
+    },
+    "/v1/provisions/{provision_id}/bitemporal": {
+      "get": {
+        "operationId": "retrieveProvisionUsingBitemporalParameters",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provision_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "legal_date",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "transaction_time",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve provision as known at transaction time"
+      }
+    },
+    "/v1/provisions/{provision_id}/compare": {
+      "get": {
+        "operationId": "compareTwoHistoricalVersions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provision_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "legal_date",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date_b",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/limit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Compare two historical versions"
+      }
+    },
+    "/v1/provisions/{provision_id}/repeals": {
+      "get": {
+        "operationId": "retrieveRepealHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provision_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/limit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "$ref": "#/components/schemas/Page/properties/offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve repeal history"
+      }
+    },
+    "/v1/uncertainty/{provision_id}": {
+      "get": {
+        "operationId": "retrieveUncertaintyAndConflictDetails",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provision_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "legal_date",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "description": "authentication required"
+          },
+          "403": {
+            "description": "forbidden"
+          },
+          "404": {
+            "description": "not found or insufficient evidence"
+          },
+          "409": {
+            "description": "conflicting sources"
+          }
+        },
+        "summary": "Retrieve uncertainty and conflict details"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "/v1"
+    }
+  ],
+  "x-api-versioning": "path version /v1; additive changes preferred; breaking changes require new version",
+  "x-audit-logs": "every authorization decision (allow and deny) is passed to the audit callback with action, target, actor and reason; SQLite append-only audit table in reference storage",
+  "x-authorization": "Default deny: every operation requires an explicit AuthContext and an injected AuthorizationExtension; no authorizer, missing context, unknown action or unapproved actor/target is denied. AllowAllAuthorizationExtension is test-only and never implicit. Production auth is an owner decision (OD-SEC-001).",
+  "x-tenant-isolation": "tenant_id extension; production isolation not claimed"
+}

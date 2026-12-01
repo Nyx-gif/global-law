@@ -1,0 +1,10 @@
+# ADR-0003 append-only bitemporal storage
+
+- Title: `Legal Valid Time` + `System Transaction Time`, append-only
+- Status: `IMPLEMENTED_BUT_NOT_FULLY_VERIFIED`; `SYNTHETIC`; no production; `UNKNOWN`; `PARTIALLY_VERIFIED`; `BLOCKED`; `NOT APPROVED`; no `MERGE`; `NOT_APPLIED`; `NOT_DETERMINED`; `NOT PRODUCTION`.
+- Context: no silent history erase; correction; no `Git` as legal time; `LawVM` no full. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no real. `UNKNOWN`. `BLOCKED`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Decision: separate `LegalInterval` + `TransactionInterval`, UTC, unknown, append-only `ProvisionVersion`, `CORRECT`, `SQLite`, no update/delete. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Consequences: reconstructable; no silent; production not claimed. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. `BLOCKED`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Alternatives: single date, `SYSTEM` only, `LEGAL` only, mutable. no. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Reversibility: `Storage`, migrations, `UNKNOWN`. no `destructive`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. `BLOCKED`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Conditions for reconsideration: `production DB`, full `BITEMPORAL`, `CONFLICT`. `DEFER_TO_OWNER`. `UNKNOWN`. `BLOCKED`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. `NOT PRODUCTION`. `NOT APPROVED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.

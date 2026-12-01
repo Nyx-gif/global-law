@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04  # Python 3.9 unavailable on ubuntu-latest (Ubuntu 26.04); pin for setup-python 3.9 leg
     strategy:
       matrix:
         python: ['3.9', '3.13']
@@ -20,6 +20,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # Tests create throwaway git repositories and commit; a global identity
+      # lets `git commit` work. `git config` (not env) so per-command `-c
+      # user.name=` in tests still wins. No user secrets used.
+      - name: Configure neutral git identity
+        run: |
+          git config --global user.name "Lexifina"
+          git config --global user.email "lexifina@users.noreply.github.com"
       - name: Tests
         run: python -m unittest discover -s tests -v
       - name: Pins move only forward
