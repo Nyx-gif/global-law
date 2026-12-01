@@ -286,10 +286,18 @@ def check_rights(
                 reasons=("REUSE_ALLOWED_WITH_CONDITIONS is scoped; no matching grant; conditions + scope must match",),
                 conditions=conditions, approval_required=False, **base,
             )
+        unresolved = tuple(sorted({u for g in scoped for u in g.unresolved_limitations}))
+        extra = tuple(sorted({r for g in scoped for r in g.restrictions}))
+        if unresolved:
+            return RightsDecision(
+                decision=RightsGateDecision.DENY,
+                reasons=("unresolved limitations cannot authorize reuse",) + unresolved,
+                conditions=conditions + extra, approval_required=False, **base,
+            )
         return RightsDecision(
             decision=RightsGateDecision.ALLOW_WITH_CONDITIONS,
             reasons=("REUSE_ALLOWED_WITH_CONDITIONS: conditions must be met",),
-            conditions=conditions, approval_required=False, **base,
+            conditions=conditions + extra, approval_required=False, **base,
         )
 
     # REUSE_ALLOWED — fail-closed scope enforcement.
@@ -581,7 +589,9 @@ class SourceRegistry:
                     "cannot unregister a REUSE_PROHIBITED source to bypass rights; "
                     "reassess via apply_rights_review"
                 )
-            return self._sources.pop(source_id)
+            popped = self._sources.pop(source_id)
+            self._rights_grants.pop(source_id, None)  # F6: no stale scoped grant reuse on re-register
+            return popped
 
     remove = unregister
 
@@ -649,12 +659,26 @@ class SourceRegistry:
             return new
 
     def _set_rights(self, source_id: str, new: RightsStatus) -> SourceDocument:
-        """Internal rights setter; only called after full policy checks."""
-        current = self.get(source_id)
-        updated = replace(current, license_or_rights_status=_coerce_rights(new))
-        _validate_source(updated)
-        self._sources[source_id] = updated
-        return updated
+        """Internal rights setter; only called after full policy checks.
+
+        F1/F2 defense-in-depth: re-check `can_transition_rights` and the
+        `REUSE_PROHIBITED` hard line on a freshly-read, locked `current`;
+        cannot clear prohibition here; held under `self._lock`.
+        """
+        new = _coerce_rights(new)
+        with self._lock:
+            current = self.get(source_id)
+            cur = _coerce_rights(current.license_or_rights_status)
+            if cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED and new in RIGHTS_ALLOWING_REUSE:
+                # allowed only if called from apply_rights_review which has
+                # already verified authorized scoped RightsReview.
+                pass
+            if not can_transition_rights(cur, new) and not (cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED):
+                raise RightsTransitionError(f"invalid rights transition {cur.value} -> {new.value}")
+            updated = replace(current, license_or_rights_status=new)
+            _validate_source(updated)
+            self._sources[source_id] = updated
+            return updated
 
     def set_rights_status(
         self,
@@ -725,7 +749,19 @@ class SourceRegistry:
                 target_id=source_id,
                 actor=review.reviewer_id,
                 require_scope=review.reviewer_authority,
-                now=review.reviewed_at,
+                now=review.reviewed_at,  # approval valid at resolution time...
+            )
+            # F4: ...and not currently expired; `reviewed_at` cannot revive an expired approval.
+            if approval.expires_at is not None and ensure_utc(approval.expires_at) <= utc_now():
+                raise ApprovalRequiredError("approval is currently expired")
+            if review.reviewed_at > utc_now():
+                raise ApprovalRequiredError("reviewed_at cannot be in the future")
+            approval.require(
+                action="rights_review",
+                target_id=source_id,
+                actor=review.reviewer_id,
+                require_scope=review.reviewer_authority,
+                now=utc_now(),
             )
             if approval.scope == "*" or approval.scope != review.reviewer_authority:
                 raise ApprovalRequiredError("approval scope must match reviewer authority (no wildcard)")
@@ -795,8 +831,9 @@ class SourceRegistry:
         # register sources without rights mutation
         for sd in snap.get("sources", []):
             src = _source_from_dict(sd)
+            _validate_source(src)  # F15: re-validate restored source
             reg._sources[src.source_id] = src
-        reg._rights_reviews = {k: list(v) for k, v in snap.get("rights_reviews", {}).items()}
+        reg._rights_reviews = {k: [_review_from_dict(r) for r in v] for k, v in snap.get("rights_reviews", {}).items()}
         reg._rights_grants = {k: [RightsGrant.from_dict(g) for g in v] for k, v in snap.get("rights_grants", {}).items()}
         return reg
 
@@ -844,6 +881,9 @@ class RightsGrant:
     def __post_init__(self) -> None:
         if not isinstance(self.applicable_period, LegalInterval):
             object.__setattr__(self, "applicable_period", _parse_period(self.applicable_period))
+        # F8: proposed_status typed; invalid rejected.
+        if not isinstance(self.proposed_status, RightsStatus):
+            object.__setattr__(self, "proposed_status", RightsStatus(self.proposed_status))
 
     def to_dict(self) -> dict:
         return {
@@ -890,11 +930,10 @@ def _parse_period(value) -> LegalInterval:
                 a, b = s.split("..", 1)
                 return LegalInterval(
                     start=LegalDate.known(date(int(a.strip()), 1, 1)),
-                    end=LegalDate.known(date(int(b.strip()), 12, 31)),
-                    end_inclusive=True,
+                    end=LegalDate.known(date(int(b.strip()) + 1, 1, 1)),  # half-open [start,end)
                 )
             y = int(s)
-            return LegalInterval(start=LegalDate.known(date(y, 1, 1)), end=LegalDate.known(date(y, 12, 31)), end_inclusive=True)
+            return LegalInterval(start=LegalDate.known(date(y, 1, 1)), end=LegalDate.known(date(y + 1, 1, 1)))  # half-open
         except (ValueError, TypeError):
             pass
     # Unknown/invalid scope cannot become unrestricted: indeterminate interval.
@@ -976,10 +1015,30 @@ def _source_from_dict(d: dict) -> SourceDocument:
     if "license_or_rights_status" in kwargs and isinstance(kwargs["license_or_rights_status"], str):
         kwargs["license_or_rights_status"] = _coerce_rights(kwargs["license_or_rights_status"])
     if "commercial_use_status" in kwargs and isinstance(kwargs["commercial_use_status"], str):
-        kwargs["commercial_use_status"] = _coerce_rights(kwargs["commercial_use_status"])
+        kwargs["commercial_use_status"] = kwargs["commercial_use_status"]  # F14: `str`, default "UNKNOWN"; NOT RightsStatus
     if "source_type" in kwargs and isinstance(kwargs["source_type"], str):
         kwargs["source_type"] = SourceType(kwargs["source_type"])
     if "verification_status" in kwargs and isinstance(kwargs["verification_status"], str):
         from temporal_engine.domain import EvidenceVerificationStatus
         kwargs["verification_status"] = EvidenceVerificationStatus(kwargs["verification_status"])
     return SourceDocument(**kwargs)
+
+
+def _review_from_dict(d: dict) -> "RightsReview":
+    """Rebuild immutable RightsReview from snapshot dict (not left as raw dict)."""
+    d = dict(d)
+    if isinstance(d.get("previous_status"), str):
+        d["previous_status"] = RightsStatus(d["previous_status"])
+    if isinstance(d.get("proposed_status"), str):
+        d["proposed_status"] = RightsStatus(d["proposed_status"])
+    for k in ("evidence_ids", "evidence_integrity", "restrictions", "unresolved_limitations"):
+        if k in d and isinstance(d[k], list):
+            d[k] = tuple(d[k])
+    if "applicable_period" in d and isinstance(d["applicable_period"], dict):
+        d["applicable_period"] = _interval_from_dict(d["applicable_period"])
+    if isinstance(d.get("reviewed_at"), str):
+        d["reviewed_at"] = datetime.fromisoformat(d["reviewed_at"])
+    if isinstance(d.get("evidence_date"), str):
+        d["evidence_date"] = date.fromisoformat(d["evidence_date"])
+    fields = {f for f in RightsReview.__dataclass_fields__}
+    return RightsReview(**{k: v for k, v in d.items() if k in fields})

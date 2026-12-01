@@ -1338,20 +1338,42 @@ class IngestionService:
         current = ensure_utc(now) if now is not None else utc_now()
         who = actor or preview.actor
 
-        # 1) rights gate cannot be bypassed; re-check scoped rights at commit
-        if preview.would_block_rights or (self.require_rights_gate and not preview.rights.can_proceed):
+        # 1) rights gate cannot be bypassed; re-check scoped rights at commit.
+        # F4/F5: do NOT trust a caller-constructed ImportPreview; re-derive
+        # `src` from the registry; key everything on `src.source_id`;
+        # re-apply `approval`; `synthetic_only` on registry source type.
+        if preview.would_block_rights:
             return ImportResult(status=ImportStatus.BLOCKED_RIGHTS, preview=preview, committed=False,
                                 notes=("rights gate denied",) + preview.rights.reasons)
-        if self.require_rights_gate and preview.source_id in self.registry:
+        src = None
+        if preview.source_id in self.registry:
             src = self.registry.get(preview.source_id)
+        else:
+            src = self._resolve_source(source_id=preview.source_id, source=None, rights_status=None)
+        if self.require_rights_gate:
             recheck = check_rights(
-                src, purpose=self.rights_purpose, now=current,
+                src, purpose=self.rights_purpose, approval=approval, now=current,
                 jurisdiction=src.jurisdiction_id, as_of=current.date(),
-                grants=tuple(self.registry._rights_grants.get(preview.source_id, ())),
+                grants=tuple(self.registry._rights_grants.get(src.source_id, ())),
             )
             if not recheck.can_proceed:
                 return ImportResult(status=ImportStatus.BLOCKED_RIGHTS, preview=preview, committed=False,
                                     notes=("scoped rights re-check denied at commit",) + recheck.reasons)
+        # F4: `preview` is not trusted; re-derive registry source + verify
+        # original artifact integrity + source id consistency.
+        if src.source_id != preview.source_id:
+            return ImportResult(status=ImportStatus.BLOCKED_RIGHTS, preview=preview, committed=False,
+                                notes=("preview source_id does not match resolved source",))
+        if self.synthetic_only and src.source_type != SourceType.SYNTHETIC:
+            return ImportResult(status=ImportStatus.QUARANTINED, preview=preview, committed=False,
+                                notes=("synthetic_only=True but source is not SYNTHETIC; blocked",))
+        try:
+            if not preview.original_artifact.verify_integrity():
+                return ImportResult(status=ImportStatus.REJECTED, preview=preview, committed=False,
+                                    notes=("original artifact integrity check failed",))
+        except Exception:
+            return ImportResult(status=ImportStatus.REJECTED, preview=preview, committed=False,
+                                notes=("original artifact integrity check failed",))
 
         # 2) explicit approval
         approval_id: str | None = None
