@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
-from .domain import AmendmentOperation, EvidenceRecord, LegalCitation, LegalInstrument, ProvisionVersion, UncertaintyStatus
+from .domain import AmendmentOperation, AuditRecord, EvidenceRecord, LegalCitation, LegalInstrument, ProvisionVersion, UncertaintyStatus, utc_now
 from .query import HistoricalComparison, Provenance, QueryResult, TemporalQueryEngine
 
 API_VERSION = "v1"
@@ -204,6 +204,43 @@ class ApiService:
 def _from_query(result: QueryResult) -> ApiResponse:
     errors = () if result.uncertainty == UncertaintyStatus.EXACT else (ApiError(result.uncertainty.value, result.reason or result.uncertainty.value),)
     return ApiResponse(data=result, uncertainty=result.uncertainty, evidence_ids=result.evidence_ids, errors=errors, api_version=API_VERSION)
+
+
+def storage_audit_recorder(append_audit: Callable[[AuditRecord], None]) -> Callable[[AuthorizationDecision], None]:
+    """Bridge every authorization decision into an append-only audit log.
+
+    The caller supplies ``Storage.append_audit``; each decision (allow or
+    deny) becomes one immutable :class:`AuditRecord` whose details carry the
+    decision, the reason and the context identity.  Recording happens before
+    the caller raises, so denials are never lost.
+    """
+    sequence = 0
+
+    def record(decision: AuthorizationDecision) -> None:
+        nonlocal sequence
+        sequence += 1
+        context = decision.context
+        details = {
+            "decision": "ALLOW" if decision.allowed else "DENY",
+            "reason": decision.reason,
+            "actor": decision.actor or "missing-context",
+            "tenant_id": (context.tenant_id if context is not None else None) or "",
+            "roles": ",".join(context.roles) if context is not None else "",
+            "scopes": ",".join(context.scopes) if context is not None else "",
+        }
+        append_audit(
+            AuditRecord(
+                audit_id=f"authz-{decision.action}-{sequence}-{utc_now().timestamp()}",
+                actor=details["actor"],
+                action=f"authorization.{decision.action}",
+                target_id=decision.target_id,
+                occurred_at=utc_now(),
+                details=details,
+                tenant_id=context.tenant_id if context is not None else None,
+            )
+        )
+
+    return record
 
 
 def openapi_document() -> dict[str, object]:
