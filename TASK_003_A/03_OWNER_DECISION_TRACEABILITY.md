@@ -32,7 +32,7 @@ legal opinion. Synthetic only.
 | OD-RIGHTS-005 | Redistribution/commercial defaults to conditions-required, never assumed | `domain.py` `RightsStatus.REUSE_ALLOWED_WITH_CONDITIONS` | DEFERRED_TO_OWNER |
 | OD-RIGHTS-006 | `LawVM` not vendored; no data taken | `02_SCOPE_DEPENDENCY_AUDIT.md` | NOT_APPLICABLE |
 | OD-RIGHTS-007 | Dependency audit performed for this branch; only stdlib | `02_SCOPE_DEPENDENCY_AUDIT.md` | IMPLEMENTED |
-| OD-RIGHTS-008 | `REUSE_PROHIBITED` never overridden; import path does not exist | `domain.py` `RightsStatus.REUSE_PROHIBITED` | BLOCKED_BY_LEGAL_RIGHTS |
+| OD-RIGHTS-008 | `REUSE_PROHIBITED` not bypassable by ordinary/admin/generic approval; `check_rights` DENY; **not irreversible** — authorized `RightsReview` (`apply_rights_review`) reassessment (OD-RIGHTS 2026-12-01 clarification); no auto; history preserved | `source_registry.py` `REUSE_PROHIBITED`, `check_rights`, `RightsReview`, `apply_rights_review`; `tests/test_rights_review.py` | IMPLEMENTED_WITH_CONDITIONS |
 
 ## Category 3 — Data providers (OD-DATA)
 

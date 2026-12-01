@@ -73,3 +73,39 @@ Regression tests (`tests/test_security_phase06.py`, 14 tests):
   backlog item recorded for a future task.
 - Nothing here asserts legal correctness, authenticity of any source, or
   production readiness. Synthetic only.
+
+---
+
+## TASK 003-A FINAL CLOSURE reconciliation (2026-12-01)
+
+**Finding-state vocabulary (required):** `FIXED_AND_VERIFIED`,
+`ACCEPTED_WITH_DOCUMENTED_REASON`, `OPEN_BLOCKER`, `DEFERRED_NONBLOCKING`.
+Nothing marked `FIXED_AND_VERIFIED` without evidence. (Earlier
+`IMPLEMENTED*`/`DEFERRED_TO_OWNER` labels in SEC-F-01..16 map to these; the
+historical labels are kept.)
+
+| Area | State | Evidence |
+|---|---|---|
+| SEC-F-01 audit bridge | FIXED_AND_VERIFIED | `api.storage_audit_recorder`, `tests/test_security_phase06.py`, `tests/test_final_closure_regressions.py`, append-only + redaction + no wall-clock |
+| API default-deny + fail-closed | FIXED_AND_VERIFIED | `api._check`, `authorize is True`, `KNOWN_ACTIONS`, `tests/test_api_authorization.py`, `tests/test_final_closure_regressions.py` |
+| No dynamic exec / unsafe deser / no network / no subprocess | FIXED_AND_VERIFIED | `tests/test_security_phase06.py::StaticSecurityPostureTests`, `dependencies=[]` |
+| SQL parameterized | FIXED_AND_VERIFIED | `test_sql_is_parameterized`, `storage.py` `?` |
+| Append-only + audit preserved | FIXED_AND_VERIFIED | `001_initial.sql` triggers, `test_audit_append_only`, `test_records_are_append_only` |
+| Path containment + size cap + read-only + no symlink | FIXED_AND_VERIFIED | `security.py`, `test_*`, `FileConnector` no-symlink, `safe_read_bytes` |
+| ZIP no extractall + capped | FIXED_AND_VERIFIED | `_sniff_zip`, `test_*` |
+| Executable rejection | FIXED_AND_VERIFIED | `security.py`, `ingestion.py`, `tests` |
+| Secret redaction | FIXED_AND_VERIFIED | `redact_secrets`, `append_audit` + recorder, `tests` |
+| Instruction-injection not obeyed | FIXED_AND_VERIFIED | `scan_for_instruction_injection`, `DATA_NOT_INSTRUCTIONS`, `tests` |
+| SHA-256 != authenticity | FIXED_AND_VERIFIED | `EvidenceRecord`, `OD-AUTH-004`, `tests` |
+| `OFFICIAL_PRIMARY` evidence-backed | FIXED_AND_VERIFIED | `_validate_source`, `tests`; production classification OWNER |
+| Synthetic-only enforcement | FIXED_AND_VERIFIED | `synthetic_only` preview+commit, `tests` |
+| No tracked `.pyc`; `dependencies=[]` | FIXED_AND_VERIFIED | `git ls-files '*.pyc'` empty; `pyproject`, test |
+| `REUSE_PROHIBITED` blocking + reassessment (OD-RIGHTS clarification) | FIXED_AND_VERIFIED | `source_registry.py` `check_rights` DENY + `RightsReview` + `apply_rights_review`; `tests/test_rights_review.py`; `OWNER_DECISIONS_RECORDED` append-only entry. **Not irreversible; not bypassable.** |
+| OD-MODEL external provider policy | FIXED_AND_VERIFIED | `OWNER_DECISIONS_RECORDED` OD-MODEL; `TASK_003_A/OD_MODEL_EXTERNAL_PROVIDERS.md`; no provider added; no confidential-data send; no LLM/RAG in engine |
+| Production authentication / tenancy / production DB / production retention | OPEN_BLOCKER (`BLOCKED_BY_AUTHORIZATION` / `DEFERRED_TO_OWNER`) | `OD-SEC-001`, `OWNER_INPUT_REQUIRED` cat 5/6; not production |
+| Real source authenticity / licensing evidence / authorized reviewer / real data | OPEN_BLOCKER (`BLOCKED_BY_EXTERNAL_DATA`/`BLOCKED_BY_LEGAL_RIGHTS`) | `OWNER_DATA_AND_EVIDENCE_GATE`, `OWNER_INPUT_REQUIRED`; no real data |
+| SEC-F-14 reopening file-based SQLite `table schema_migrations already exists` | DEFERRED_NONBLOCKING | pre-existing; `:memory:` unaffected |
+| `approval.granted_at<=resolved_at` (R4); `AuditRecord.details` shallow; `commit_import` trusts `ImportPreview.source_type`; `_merge`… A7/A8/A10/A11/A15; zero-length; no per-call timeouts; CI SHA-pin; `RESOLVED_BY_OWNER` wording | DEFERRED_NONBLOCKING | `FINAL_CLOSURE_REPORT` §13; no silent issue; not production |
+
+No finding is `FIXED_AND_VERIFIED` without a test/proof. `06_SECURITY_REVIEW`
+historical SEC-F-01..16 retained.

@@ -50,7 +50,7 @@ owner-approved indefinite for every class; durations are owner/legal
 silently destroyed + `DERIVED`/`CORRECTION` conservative);
 `DEFAULT_VARIANT_KIND=RETAIN_INDEFINITE` (label, not retention grant); no
 `"permanent"`; append-only; evidence+audit preserved. `EVIDENCE`/`AUDIT`
-never silently destroyed. No `REUSE_PROHIBITED` override (B4/OD-RIGHTS-008).
+never silently destroyed. **`REUSE_PROHIBITED` blocks reuse within scope; not bypassable; NOT irreversible** — reassessable only via authorized evidence-backed `RightsReview` (`apply_rights_review`, OD-RIGHTS 2026-12-01 clarification); `check_rights` still `DENY` while prohibited; history preserved.
 
 ## 5. OD-LEGAL / OD-RET reconciliation
 `ConflictStatus.RESOLVED_BY_AUTHORIZED_REVIEWER`; `resolve_conflict_as_

@@ -291,7 +291,9 @@ class FailClosedTests(unittest.TestCase):
 
 # ---------------------------------------------------------------- B4
 class ReuseProhibitedTests(unittest.TestCase):
-    def test_reuse_prohibited_terminal(self) -> None:
+    def test_reuse_prohibited_blocks_ordinary_and_generic_approval(self) -> None:
+        # OD-RIGHTS: blocked within scope; cannot be bypassed by ordinary
+        # user/admin/generic approval; check_rights still DENY while prohibited.
         self.assertFalse(can_transition_rights(REUSE_PROHIBITED, REUSE_ALLOWED))
         reg = SourceRegistry([_source(REUSE_PROHIBITED)])
         with self.assertRaises(RightsTransitionError):

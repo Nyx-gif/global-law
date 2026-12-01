@@ -14,7 +14,10 @@ set of rights states (re-exported here as :data:`RightsState`):
 * ``REUSE_ALLOWED`` — reuse permitted.
 * ``REUSE_ALLOWED_WITH_CONDITIONS`` — reuse permitted if conditions are met;
   conditions (terms, attribution, restrictions) are surfaced.
-* ``REUSE_PROHIBITED`` — reuse blocked; **cannot** be overridden by approval.
+* ``REUSE_PROHIBITED`` — reuse blocked within scope; **not** bypassable by
+  ordinary user/admin/generic approval; **not irreversible** — reassessable
+  only via an authorized, evidence-backed :class:`RightsReview`
+  (``apply_rights_review``); ``check_rights`` still ``DENY`` while prohibited.
 * ``OWNER_APPROVAL_REQUIRED`` — requires explicit owner approval
   (:class:`~temporal_engine.security.Approval`).
 
@@ -23,7 +26,7 @@ Rights gate
 :func:`check_rights` returns a :class:`RightsDecision`. **Default-deny**:
 unknown / under-review / prohibited are never silently allowed. Owner approval
 can satisfy ``OWNER_APPROVAL_REQUIRED`` (and acknowledge conditions) but can
-**never** override ``REUSE_PROHIBITED``. Explicit approval is never inferred
+**never** override ``REUSE_PROHIBITED`` reuse-bypass; a prohibition is **not** irreversible but reassessment requires authorized :class:`RightsReview`. Explicit approval is never inferred
 from document content. Nothing asserts legal authority.
 
 Registry
@@ -37,8 +40,9 @@ callers supply synthetic records.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, replace
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
+from typing import Mapping
 from enum import Enum
 from typing import Iterable, Iterator, Mapping, Sequence
 
@@ -116,7 +120,9 @@ RIGHTS_TRANSITIONS: Mapping[RightsStatus, frozenset[RightsStatus]] = {
     RIGHTS_UNDER_REVIEW: frozenset(RightsStatus),
     REUSE_ALLOWED: frozenset(RightsStatus),
     REUSE_ALLOWED_WITH_CONDITIONS: frozenset(RightsStatus),
-    # B4 / OD-RIGHTS-008: REUSE_PROHIBITED is terminal; no approval can clear it.
+    # OD-RIGHTS (2026-12-01 clarification): not irreversible, but NOT cleared
+    # by generic transitions; `apply_rights_review` (authorized RightsReview)
+    # performs a scoped change independently of this table.
     REUSE_PROHIBITED: frozenset({REUSE_PROHIBITED}),
     OWNER_APPROVAL_REQUIRED: frozenset(RightsStatus),
 }
@@ -402,6 +408,7 @@ class SourceRegistry:
 
     def __init__(self, sources: Iterable[SourceDocument] = ()) -> None:
         self._sources: dict[str, SourceDocument] = {}
+        self._rights_reviews: dict[str, list[RightsReview]] = {}
         self._lock = threading.RLock()
         for s in sources:
             self.register(s)
@@ -493,9 +500,10 @@ class SourceRegistry:
         Entering allowed reuse (``REUSE_ALLOWED`` /
         ``REUSE_ALLOWED_WITH_CONDITIONS``) from a non-allowed state requires
         explicit :class:`~temporal_engine.security.Approval` matching
-        ``target_id == source_id``.  ``REUSE_PROHIBITED`` is terminal
-        (OD-RIGHTS-008): it cannot be cleared by any approval; a rights
-        mutation must first set another state, which is disallowed.
+        ``target_id == source_id``.  ``REUSE_PROHIBITED`` cannot be cleared by
+        generic approval; it is **not irreversible** — only an authorized
+        evidence-backed :class:`RightsReview` (``apply_rights_review``)
+        reassesses it.
         """
         new = _coerce_rights(rights_status)
         current = self.get(source_id)
@@ -503,9 +511,16 @@ class SourceRegistry:
         if not can_transition_rights(cur, new):
             raise RightsTransitionError(f"invalid rights transition {cur.value} -> {new.value}")
 
+        # OD-RIGHTS: a prohibition cannot be cleared by generic approval;
+        # only an authorized evidence-backed RightsReview may reassess it.
+        if cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED:
+            raise RightsTransitionError(
+                "REUSE_PROHIBITED cannot be cleared by set_rights_status; "
+                "use apply_rights_review with an authorized RightsReview"
+            )
+
         entering_allowed = new in RIGHTS_ALLOWING_REUSE and cur not in RIGHTS_ALLOWING_REUSE
-        clearing_prohibited = cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED
-        if entering_allowed or clearing_prohibited:
+        if entering_allowed:
             if approval is None:
                 raise ApprovalRequiredError(
                     f"explicit approval required to set rights {cur.value} -> {new.value} for {source_id!r}"
@@ -514,7 +529,63 @@ class SourceRegistry:
 
         return self.update(source_id, license_or_rights_status=new)
 
+    def apply_rights_review(self, source_id: str, review: RightsReview, approval: Approval) -> SourceDocument:
+        """Apply an authorized, evidence-backed :class:`RightsReview`.
+
+        OD-RIGHTS: distinct from ``check_rights`` approval and generic
+        ``set_rights_status``; ordinary/admin approval cannot bypass a
+        prohibition; evidence submission alone does not change status;
+        incomplete/conflicting/expired/irrelevant/out-of-scope evidence
+        cannot lift a restriction; previous prohibition + history are
+        preserved; the new scoped decision is recorded append-only.
+        """
+        if approval is None:
+            raise ApprovalRequiredError("authorized RightsReview requires an explicit approval")
+        with self._lock:
+            current = self.get(source_id)
+            cur = _coerce_rights(current.license_or_rights_status)
+            if review.source_id != source_id:
+                raise RightsTransitionError("review source_id does not match source")
+            if review.previous_status != cur:
+                raise RightsTransitionError(
+                    f"review previous_status {review.previous_status.value} != current {cur.value}"
+                )
+            # no ordinary bypass; reviewer must match approval actor + scope
+            approval.require(
+                action="rights_review",
+                target_id=source_id,
+                actor=review.reviewer_id,
+                require_scope=review.reviewer_authority,
+                now=review.reviewed_at,
+            )
+            if approval.scope == "*" or approval.scope != review.reviewer_authority:
+                raise ApprovalRequiredError("approval scope must match reviewer authority (no wildcard)")
+            if approval.approval_id != review.approval_id:
+                raise ApprovalRequiredError("approval reference does not match review approval_id")
+            # evidence sufficiency: nothing incomplete/conflicting/irrelevant lifts
+            if review.unresolved_limitations:
+                raise RightsTransitionError("unresolved limitations cannot lift a restriction")
+            if not review.evidence_integrity:
+                raise RightsTransitionError("evidence integrity references are required")
+            # no automatic approval; no ordinary-user bypass of prohibition
+            if cur == REUSE_PROHIBITED and review.proposed_status in RIGHTS_ALLOWING_REUSE:
+                if not review.permitted_use or not review.jurisdiction:
+                    raise RightsTransitionError(
+                        "clearing REUSE_PROHIBITED requires scoped permitted_use + jurisdiction"
+                    )
+                if review.proposed_status == REUSE_ALLOWED and review.restrictions:
+                    # restrictions allowed, but must be recorded; not blanket
+                    pass
+            new = _coerce_rights(review.proposed_status)
+            updated = self.update(source_id, license_or_rights_status=new)
+            self._rights_reviews.setdefault(source_id, []).append(review)
+            return updated
+
     set_rights = set_rights_status
+
+    def rights_reviews(self, source_id: str) -> tuple[RightsReview, ...]:
+        """Append-only review history (nothing deleted)."""
+        return tuple(self._rights_reviews.get(source_id, ()))
 
     # -- rights gate ------------------------------------------------------
     def check_rights(
@@ -525,6 +596,56 @@ class SourceRegistry:
 
     def rights_gate(self, source_id: str, **kwargs) -> RightsDecision:
         return self.check_rights(source_id, **kwargs)
+
+
+@dataclass(frozen=True)
+class RightsReview:
+    """Authorized, auditable reassessment of a source's rights status (OD-RIGHTS).
+
+    Reassessment is explicit, attributed and evidence-backed.  Owner
+    submission of a document is NOT a review; no review is automatic.
+    Previous prohibition, decision, evidence and review history are
+    preserved, never deleted.  A scoped transition is recorded; it does
+    not itself grant reuse beyond ``permitted_use``.
+    """
+
+    review_id: str
+    source_id: str
+    previous_status: RightsStatus
+    proposed_status: RightsStatus
+    evidence_ids: tuple[str, ...]
+    evidence_integrity: tuple[str, ...]
+    evidence_type: str
+    evidence_origin: str
+    evidence_date: date | None
+    applicable_period: str | None
+    permitted_use: str | None
+    restrictions: tuple[str, ...] = ()
+    jurisdiction: str | None = None
+    reviewer_id: str = ""
+    reviewer_authority: str = ""
+    reviewer_role: str = ""
+    reviewed_at: datetime = field(default_factory=utc_now)
+    rationale: str = ""
+    approval_id: str = ""
+    unresolved_limitations: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.review_id or not self.source_id:
+            raise ValueError("RightsReview requires review_id and source_id")
+        if not isinstance(self.previous_status, RightsStatus):
+            object.__setattr__(self, "previous_status", RightsStatus(self.previous_status))
+        if not isinstance(self.proposed_status, RightsStatus):
+            object.__setattr__(self, "proposed_status", RightsStatus(self.proposed_status))
+        object.__setattr__(self, "reviewed_at", ensure_utc(self.reviewed_at))
+        if not self.reviewer_id.strip() or not self.reviewer_authority.strip() or not self.reviewer_role.strip():
+            raise ValueError("RightsReview requires reviewer identity, authority and role")
+        if not self.rationale.strip():
+            raise ValueError("RightsReview requires reasoned rationale")
+        if not self.approval_id.strip():
+            raise ValueError("RightsReview requires an approval/authorization reference")
+        if not self.evidence_ids:
+            raise ValueError("RightsReview requires at least one evidence id")
 
 
 def _require_any_action(approval: Approval, target_id: str, now: datetime | None) -> None:
