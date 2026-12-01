@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04  # Python 3.9 unavailable on ubuntu-latest (Ubuntu 26.04); pin for setup-python 3.9 leg
     strategy:
       matrix:
         python: ['3.9', '3.13']
