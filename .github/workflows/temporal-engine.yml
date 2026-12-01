@@ -1,0 +1,50 @@
+# TASK 003-A: minimal safe CI for the standalone temporal-legal engine.
+# No secrets, no network, no deployment, no production data import.
+# Existing repo-level CI (checks.yml / monitor.yml) is untouched.
+name: temporal-engine
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [work/temporal-engine-foundation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  temporal-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: temporal-engine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # No dependencies to install: stdlib-only package.
+
+      - name: Engine tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests
+
+      - name: Byte-compile
+        run: python -m compileall -q src tests
+
+      - name: OpenAPI contract consistency
+        env:
+          PYTHONPATH: src
+        run: >-
+          python -m unittest
+          tests.test_api_authorization.OpenApiConsistencyTests
+          tests.test_query_api.QueryApiTests.test_api_versioned_contract_and_openapi
