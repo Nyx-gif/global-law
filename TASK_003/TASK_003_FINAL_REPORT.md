@@ -83,3 +83,13 @@ no `gh pr merge`, no `auto`, no `release`, no `deploy`, no `main`, no `upstream`
 ## 21 Exact project stage and next action
 
 `PROJECT_STAGE=OWNER_DATA_AND_EVIDENCE_GATE`, `PROJECT_STATUS=OWNER_DECISIONS_RECORDED_WAITING_FOR_DATA_RIGHTS_AND_REVIEW`, `ACCEPT_WITH_CONDITIONS`. Next owner `NEXT_STAGE_HANDOFF`, `OWNER_DATA_REQUIREMENTS`, `OWNER_DECISIONS_RECORDED`. `OWNER_DECISIONS_BATCH`. no `TASK 004`. no `RAG`. no `PRODUCTION`. no `MERGE`. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. `NOT APPROVED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+
+## 22 Future merge preparation (owner approval required)
+
+- New files: every file of this PR (30 `TASK_003/*`, 28 `temporal-engine/*`) is an addition; `git diff --name-status origin/main...HEAD` contains no modification of any pre-existing `main` file. `VERIFIED`.
+- Modified pre-existing files: none. No `tests/`, `tools/`, submodule pointer, dependency or `main` change. `VERIFIED`.
+- Proposed merge order: PR #1 (TASK 002 documentation) and PR #2 (this PR) are file-disjoint; either order works, both are required for the documentation record. `VERIFIED`.
+- Conflicts with TASK 001: none possible — TASK 001 does not exist on any branch or on disk (verified with `git log --all --diff-filter=A` and `find`). `VERIFIED`.
+- Decisions requiring owner approval before merge: explicit merge approval itself, plus the 12 recorded categories in `OWNER_DECISIONS_RECORDED.md`.
+- Merge verification checklist: re-run both suites at the merge commit; confirm changed-files list unchanged; confirm no release, no deployment, no force-push, no history rewrite.
+- No merge now. `DEFER_TO_OWNER`.
