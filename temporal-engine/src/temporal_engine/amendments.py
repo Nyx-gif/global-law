@@ -51,9 +51,11 @@ from .domain import (
     AmendmentOperation,
     AmendmentOperationType,
     CommencementEvent,
+    ConflictResolution,
     ConflictStatus,
     DateKnowledge,
     DatePrecision,
+    DEFAULT_VARIANT_KIND,
     EvidenceRecord,
     ExecutionStatus,
     InstrumentVersion,
@@ -69,6 +71,7 @@ from .domain import (
     UncertaintyStatus,
     ValidationStatus,
 )
+from .security import Approval, ApprovalRequiredError
 from .temporal import (
     MIN_TRANSACTION_TIME,
     ensure_system_time,
@@ -80,6 +83,9 @@ from .temporal import (
 )
 
 __all__ = [
+    "ConflictResolution",
+    "DEFAULT_VARIANT_KIND",
+    "resolve_conflict_as_authorized_reviewer",
     "AmendmentOperationType",
     "ExecutionStatus",
     "ValidationStatus",
@@ -986,6 +992,73 @@ def detect_conflicts(operations: Sequence[AmendmentOperation]) -> tuple[Conflict
     return tuple(sorted(conflicts, key=lambda c: c.conflict_id))
 
 
+def resolve_conflict_as_authorized_reviewer(
+    conflict: Conflict,
+    *,
+    reviewer_id: str,
+    reviewer_authority: str,
+    reviewer_role: str,
+    rationale: str,
+    evidence_refs: Sequence[str],
+    source_versions: Sequence[str],
+    approval: Approval,
+    resolved_at: datetime,
+) -> tuple[Conflict, ConflictResolution]:
+    """Resolve a conflict through an authorized human reviewer.
+
+    OD-LEGAL-001..006: resolution is explicit, attributed, and gated by a
+    valid ``Approval`` for the ``resolve_conflict`` action on this conflict.
+    The system never resolves conflicts automatically and never lets an
+    arbitrary actor self-approve: the approval actor must be the reviewer
+    and must carry the recorded authority.
+    """
+    if conflict.conflict_status in (
+        ConflictStatus.RESOLVED_BY_AUTHORIZED_REVIEWER,
+        ConflictStatus.RESOLVED_BY_OWNER,
+    ):
+        raise ValueError(
+            f"conflict {conflict.conflict_id} already has resolution status "
+            f"{conflict.conflict_status.value}"
+        )
+    if approval.actor != reviewer_id:
+        raise ApprovalRequiredError(
+            "approval actor must be the reviewer resolving the conflict"
+        )
+    approval.require(
+        action="resolve_conflict",
+        target_id=conflict.conflict_id,
+        require_scope=reviewer_authority,
+    )
+    if not reviewer_role.strip() or not reviewer_authority.strip():
+        raise ValueError("reviewer role and authority are required")
+    if not rationale.strip():
+        raise ValueError("resolution rationale is required")
+    if not evidence_refs:
+        raise ValueError("at least one evidence reference is required")
+    if not source_versions:
+        raise ValueError("at least one source version is required")
+
+    resolution = ConflictResolution(
+        resolution_id=f"resolution-{conflict.conflict_id}",
+        conflict_id=conflict.conflict_id,
+        reviewer_id=reviewer_id,
+        reviewer_authority=reviewer_authority,
+        reviewer_role=reviewer_role,
+        resolved_at=resolved_at,
+        rationale=rationale,
+        evidence_refs=tuple(evidence_refs),
+        source_versions=tuple(source_versions),
+        previous_status=conflict.conflict_status,
+        approval_id=approval.approval_id,
+    )
+    resolved = replace(
+        conflict,
+        conflict_status=ConflictStatus.RESOLVED_BY_AUTHORIZED_REVIEWER,
+        resolution=resolution.resolution_id,
+    )
+    return resolved, resolution
+
+
 # ---------------------------------------------------------------------------
 # Commencement
 # ---------------------------------------------------------------------------
@@ -1404,7 +1477,7 @@ def _close_and_append_version(
         content_hash=None,
         correction_of_version_id=correction_of_version_id,
         unknown_fields=tuple(state.unknown_fields),
-        variant_kind="permanent",
+        variant_kind=DEFAULT_VARIANT_KIND,
         repealed=new_repealed,
         repeal_text=new_repeal_text,
     )

@@ -135,12 +135,51 @@ class ConflictStatus(str, Enum):
     CONFLICTING_SOURCES = "CONFLICTING_SOURCES"
     UNRESOLVED = "UNRESOLVED"
     RESOLVED_BY_OWNER = "RESOLVED_BY_OWNER"
+    # OD-LEGAL: resolution by a reviewer whose identity and authority were
+    # verified explicitly.  Never assigned automatically; see
+    # ``amendments.resolve_conflict_as_authorized_reviewer``.
+    RESOLVED_BY_AUTHORIZED_REVIEWER = "RESOLVED_BY_AUTHORIZED_REVIEWER"
 
 
 class Reversibility(str, Enum):
     REVERSIBLE = "REVERSIBLE"
     IRREVERSIBLE = "IRREVERSIBLE"
     UNKNOWN = "UNKNOWN"
+
+
+class RetentionClass(str, Enum):
+    """Record classes governed by a retention policy (OD-RET)."""
+
+    ORIGINAL = "ORIGINAL"
+    DERIVED = "DERIVED"
+    EVIDENCE = "EVIDENCE"
+    AUDIT = "AUDIT"
+    CORRECTION = "CORRECTION"
+
+
+class RetentionMode(str, Enum):
+    """How long records of a class are retained.
+
+    Retention is always an explicit policy decision; no record is retained
+    "forever" by an implicit hard-coded rule.
+    """
+
+    RETAIN_INDEFINITE = "RETAIN_INDEFINITE"
+    RETAIN_UNTIL = "RETAIN_UNTIL"
+    LEGAL_HOLD = "LEGAL_HOLD"
+
+
+class RetentionAction(str, Enum):
+    """Outcome of evaluating a retention policy (a decision, never a deletion)."""
+
+    RETAIN = "RETAIN"
+    ELIGIBLE_FOR_AUTHORIZED_DELETION = "ELIGIBLE_FOR_AUTHORIZED_DELETION"
+
+
+#: OD-RET: default ``ProvisionVersion.variant_kind`` label.  Retention is
+#: governed by :class:`RetentionPolicy`; the former unconditional
+#: ``"permanent"`` literal was removed from domain, amendments and schema.
+DEFAULT_VARIANT_KIND: str = RetentionMode.RETAIN_INDEFINITE.value
 
 
 def utc_now() -> datetime:
@@ -394,7 +433,10 @@ class ProvisionVersion:
     content_hash: str | None = None
     correction_of_version_id: str | None = None
     unknown_fields: tuple[str, ...] = ()
-    variant_kind: str = "permanent"
+    # OD-RET: retention is governed by ``RetentionPolicy`` (defined below);
+    # the label records the default policy decision instead of an
+    # unconditional hard-coded claim.
+    variant_kind: str = RetentionMode.RETAIN_INDEFINITE.value
     repealed: bool = False
     repeal_text: str | None = None
 
@@ -505,3 +547,148 @@ class AuditRecord:
 
     def __post_init__(self) -> None:
         ensure_utc(self.occurred_at)
+
+
+@dataclass(frozen=True)
+class ConflictResolution:
+    """OD-LEGAL: explicit resolution of a conflict by an authorized reviewer.
+
+    Resolution is never automatic.  Every field is required so that the audit
+    trail records *who* resolved the conflict, under which authority, when,
+    why, on the basis of which evidence and source versions, and what the
+    conflict state was before resolution.  See
+    :func:`temporal_engine.amendments.resolve_conflict_as_authorized_reviewer`,
+    which is the only supported entry point and requires an explicit
+    :class:`temporal_engine.security.Approval`.
+    """
+
+    resolution_id: str
+    conflict_id: str
+    reviewer_id: str
+    reviewer_authority: str
+    reviewer_role: str
+    resolved_at: datetime
+    rationale: str
+    evidence_refs: tuple[str, ...]
+    source_versions: tuple[str, ...]
+    previous_status: ConflictStatus
+    approval_id: str
+
+    def __post_init__(self) -> None:
+        if not self.resolution_id or not self.conflict_id:
+            raise ValueError("ConflictResolution requires resolution_id and conflict_id")
+        if not self.reviewer_id or not self.reviewer_id.strip():
+            raise ValueError("ConflictResolution requires a non-empty reviewer identity")
+        if not self.reviewer_authority or not self.reviewer_authority.strip():
+            raise ValueError("ConflictResolution requires reviewer authority/role")
+        if not self.reviewer_role or not self.reviewer_role.strip():
+            raise ValueError("ConflictResolution requires a reviewer role")
+        if not self.rationale or not self.rationale.strip():
+            raise ValueError("ConflictResolution requires a rationale")
+        if not self.evidence_refs:
+            raise ValueError("ConflictResolution requires at least one evidence reference")
+        if not self.source_versions:
+            raise ValueError("ConflictResolution requires at least one source version reference")
+        if not self.approval_id:
+            raise ValueError("ConflictResolution requires the id of the approving authority")
+        if self.previous_status not in (
+            ConflictStatus.POSSIBLE_CONFLICT,
+            ConflictStatus.CONFLICTING_SOURCES,
+            ConflictStatus.UNRESOLVED,
+        ):
+            raise ValueError(
+                "previous_status must be an unresolved conflict state; "
+                f"got {self.previous_status.value!r}"
+            )
+        ensure_utc(self.resolved_at)
+
+
+@dataclass(frozen=True)
+class RetentionRule:
+    """OD-RET: how one record class is retained.
+
+    Retention is an explicit policy decision, never an implicit permanent
+    default.  A rule with ``mode=RETAIN_UNTIL`` names a date; a rule with
+    ``mode=LEGAL_HOLD`` is retained regardless of any date until the hold is
+    lifted by an authorized workflow.
+    """
+
+    retention_class: RetentionClass
+    mode: RetentionMode = RetentionMode.RETAIN_INDEFINITE
+    retain_until: date | None = None
+
+    def __post_init__(self) -> None:
+        if self.mode is RetentionMode.RETAIN_UNTIL and self.retain_until is None:
+            raise ValueError("RETAIN_UNTIL requires retain_until")
+        if self.mode is not RetentionMode.RETAIN_UNTIL and self.retain_until is not None:
+            raise ValueError("retain_until is only valid for RETAIN_UNTIL")
+        if self.mode is RetentionMode.LEGAL_HOLD and self.retain_until is not None:
+            raise ValueError("LEGAL_HOLD must not carry retain_until")
+
+
+@dataclass(frozen=True)
+class RetentionPolicy:
+    """OD-RET: configurable retention policy over record classes.
+
+    Replaces the former unconditional permanent-retention defaults.
+    The policy only ever *reports* a decision (``RETAIN`` or
+    ``ELIGIBLE_FOR_AUTHORIZED_DELETION``); it never deletes anything.
+    Evidence and audit classes are retained indefinitely unless the owner
+    records a different decision, and a legal hold always wins.
+    """
+
+    policy_id: str
+    rules: tuple[RetentionRule, ...] = ()
+    legal_hold: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.policy_id or not self.policy_id.strip():
+            raise ValueError("RetentionPolicy requires policy_id")
+        seen: set[RetentionClass] = set()
+        for rule in self.rules:
+            if rule.retention_class in seen:
+                raise ValueError(f"duplicate rule for {rule.retention_class.value}")
+            seen.add(rule.retention_class)
+
+    def rule_for(self, retention_class: RetentionClass) -> RetentionRule | None:
+        for rule in self.rules:
+            if rule.retention_class is retention_class:
+                return rule
+        return None
+
+    def action_for(
+        self,
+        retention_class: RetentionClass,
+        *,
+        as_of: date,
+        hold_classes: frozenset[RetentionClass] = frozenset(),
+    ) -> RetentionAction:
+        """Decide (never execute) the retention action for a record class."""
+        if self.legal_hold or retention_class in hold_classes:
+            return RetentionAction.RETAIN
+        rule = self.rule_for(retention_class)
+        if rule is None:
+            # No explicit rule: retain (conservative default, no silent deletion).
+            return RetentionAction.RETAIN
+        if rule.mode is RetentionMode.LEGAL_HOLD:
+            return RetentionAction.RETAIN
+        if rule.mode is RetentionMode.RETAIN_INDEFINITE:
+            return RetentionAction.RETAIN
+        assert rule.retain_until is not None  # validated in RetentionRule
+        if as_of <= rule.retain_until:
+            return RetentionAction.RETAIN
+        return RetentionAction.ELIGIBLE_FOR_AUTHORIZED_DELETION
+
+
+#: OD-RET: default policy.  Evidence and audit records are retained
+#: indefinitely; nothing is deleted by this policy.
+DEFAULT_RETENTION_POLICY = RetentionPolicy(
+    policy_id="default-indefinite-retention",
+    rules=(
+        RetentionRule(RetentionClass.ORIGINAL, RetentionMode.RETAIN_INDEFINITE),
+        RetentionRule(RetentionClass.DERIVED, RetentionMode.RETAIN_INDEFINITE),
+        RetentionRule(RetentionClass.EVIDENCE, RetentionMode.RETAIN_INDEFINITE),
+        RetentionRule(RetentionClass.AUDIT, RetentionMode.RETAIN_INDEFINITE),
+        RetentionRule(RetentionClass.CORRECTION, RetentionMode.RETAIN_INDEFINITE),
+    ),
+)

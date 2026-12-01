@@ -122,7 +122,7 @@ CREATE TABLE provision_versions (
     content_hash TEXT,
     correction_of_version_id TEXT REFERENCES provision_versions(version_id),
     unknown_fields TEXT NOT NULL DEFAULT '[]',
-    variant_kind TEXT NOT NULL DEFAULT 'permanent',
+    variant_kind TEXT NOT NULL DEFAULT 'RETAIN_INDEFINITE',
     repealed INTEGER NOT NULL DEFAULT 0,
     repeal_text TEXT
 );
