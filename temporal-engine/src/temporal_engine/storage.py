@@ -76,22 +76,61 @@ def _datetime_from_json(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value)
 
 
+def _legal_date_from_columns(
+    row: sqlite3.Row,
+    *,
+    value_col: str,
+    knowledge_col: str,
+    precision_col: str,
+    uncertainty_col: str,
+    original_text_col: str,
+) -> LegalDate:
+    """Rebuild a :class:`LegalDate` from its columns, preserving precision.
+
+    OD-TIME: precision, uncertainty and the original text are stored and
+    reloaded verbatim; a missing value never becomes a fabricated date.
+    Rows written before the precision columns existed (NULL) keep the old
+    conservative reconstruction: DAY only when a concrete value exists.
+    """
+    keys = row.keys()
+    raw_value = row[value_col]
+    value = date.fromisoformat(raw_value) if raw_value else None
+    knowledge = DateKnowledge(row[knowledge_col])
+    if precision_col in keys and row[precision_col]:
+        precision = DatePrecision(row[precision_col])
+    else:
+        precision = DatePrecision.DAY if value else DatePrecision.UNKNOWN
+    uncertainty = row[uncertainty_col] if uncertainty_col in keys else None
+    original_text = row[original_text_col] if original_text_col in keys else None
+    return LegalDate(
+        value=value,
+        precision=precision,
+        knowledge=knowledge,
+        uncertainty=uncertainty,
+        original_text=original_text,
+    )
+
+
 def _provision_version_from_row(row: sqlite3.Row) -> ProvisionVersion:
     legal_start = _legal_date_from_json(json.loads(row["legal_start_json"]) if "legal_start_json" in row.keys() else None)
     legal_end = _legal_date_from_json(json.loads(row["legal_end_json"]) if "legal_end_json" in row.keys() else None, LegalDate.not_applicable())
-    # Prefer explicit JSON if schema has it; otherwise reconstruct minimal known dates.
+    # Prefer explicit JSON if schema has it; otherwise reconstruct from columns.
     if "legal_start_json" not in row.keys():
-        start_knowledge = DateKnowledge(row["legal_start_knowledge"])
-        end_knowledge = DateKnowledge(row["legal_end_knowledge"])
-        legal_start = LegalDate(
-            value=date.fromisoformat(row["legal_start"]) if row["legal_start"] else None,
-            precision=DatePrecision.DAY if row["legal_start"] else DatePrecision.UNKNOWN,
-            knowledge=start_knowledge,
+        legal_start = _legal_date_from_columns(
+            row,
+            value_col="legal_start",
+            knowledge_col="legal_start_knowledge",
+            precision_col="legal_start_precision",
+            uncertainty_col="legal_start_uncertainty",
+            original_text_col="legal_start_original_text",
         )
-        legal_end = LegalDate(
-            value=date.fromisoformat(row["legal_end"]) if row["legal_end"] else None,
-            precision=DatePrecision.DAY if row["legal_end"] else DatePrecision.UNKNOWN,
-            knowledge=end_knowledge,
+        legal_end = _legal_date_from_columns(
+            row,
+            value_col="legal_end",
+            knowledge_col="legal_end_knowledge",
+            precision_col="legal_end_precision",
+            uncertainty_col="legal_end_uncertainty",
+            original_text_col="legal_end_original_text",
         )
     recorded = _datetime_from_json(row["transaction_recorded_at"])
     if recorded is None:
@@ -152,10 +191,12 @@ class SQLiteStorage:
                     version_id, provision_id, original_text, normalized_text,
                     legal_start, legal_end, legal_start_inclusive, legal_end_inclusive,
                     legal_start_knowledge, legal_end_knowledge,
+                    legal_start_precision, legal_start_uncertainty, legal_start_original_text,
+                    legal_end_precision, legal_end_uncertainty, legal_end_original_text,
                     transaction_recorded_at, transaction_superseded_at,
                     source_id, evidence_ids, content_hash, correction_of_version_id,
                     unknown_fields, variant_kind, repealed, repeal_text
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     version.version_id,
@@ -168,6 +209,12 @@ class SQLiteStorage:
                     int(version.legal_interval.end_inclusive),
                     version.legal_interval.start.knowledge.value,
                     version.legal_interval.end.knowledge.value,
+                    version.legal_interval.start.precision.value,
+                    version.legal_interval.start.uncertainty,
+                    version.legal_interval.start.original_text,
+                    version.legal_interval.end.precision.value,
+                    version.legal_interval.end.uncertainty,
+                    version.legal_interval.end.original_text,
                     _iso_dt(version.transaction.recorded_at),
                     _iso_dt(version.transaction.superseded_at),
                     version.source_id,
@@ -198,13 +245,16 @@ class SQLiteStorage:
                 INSERT INTO amendment_operations(
                     operation_id, operation_type, target_id, source_amendment_id,
                     evidence_id, effective_date, effective_knowledge,
+                    effective_precision, effective_uncertainty, effective_original_text,
                     original_text_reference, resulting_text_reference,
                     execution_status, validation_status, conflict_status, reversibility,
                     corrects_operation_id, correction_relationship, legal_order,
                     old_text, new_text, insert_text, delete_text, repeal_text,
                     new_provision_number, new_container, new_scope, new_effective_date,
+                    new_effective_knowledge, new_effective_precision,
+                    new_effective_uncertainty, new_effective_original_text,
                     payload, evidence_ids
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     operation.operation_id,
@@ -214,6 +264,9 @@ class SQLiteStorage:
                     operation.evidence_id,
                     _iso(operation.effective_date.value),
                     operation.effective_date.knowledge.value,
+                    operation.effective_date.precision.value,
+                    operation.effective_date.uncertainty,
+                    operation.effective_date.original_text,
                     operation.original_text_reference,
                     operation.resulting_text_reference,
                     operation.execution_status.value,
@@ -232,6 +285,10 @@ class SQLiteStorage:
                     operation.new_container,
                     operation.new_scope,
                     _iso(operation.new_effective_date.value) if operation.new_effective_date else None,
+                    operation.new_effective_date.knowledge.value if operation.new_effective_date else None,
+                    operation.new_effective_date.precision.value if operation.new_effective_date else None,
+                    operation.new_effective_date.uncertainty if operation.new_effective_date else None,
+                    operation.new_effective_date.original_text if operation.new_effective_date else None,
                     _json(dict(operation.payload)),
                     _json(list(operation.evidence_ids)),
                 ),
@@ -274,12 +331,28 @@ class SQLiteStorage:
 
 
 def _operation_from_row(row: sqlite3.Row) -> AmendmentOperation:
-    effective = LegalDate(
-        value=date.fromisoformat(row["effective_date"]) if row["effective_date"] else None,
-        precision=DatePrecision.DAY if row["effective_date"] else DatePrecision.UNKNOWN,
-        knowledge=DateKnowledge(row["effective_knowledge"]),
+    keys = row.keys()
+    effective = _legal_date_from_columns(
+        row,
+        value_col="effective_date",
+        knowledge_col="effective_knowledge",
+        precision_col="effective_precision",
+        uncertainty_col="effective_uncertainty",
+        original_text_col="effective_original_text",
     )
-    new_effective = LegalDate.known(date.fromisoformat(row["new_effective_date"])) if row["new_effective_date"] else None
+    new_effective: LegalDate | None = None
+    knowledge_col = "new_effective_knowledge"
+    if knowledge_col in keys and row[knowledge_col] is not None:
+        # Rebuild verbatim, including non-KNOWN states (never forced to known).
+        new_effective = LegalDate(
+            value=date.fromisoformat(row["new_effective_date"]) if row["new_effective_date"] else None,
+            precision=DatePrecision(row["new_effective_precision"]) if row["new_effective_precision"] else (DatePrecision.DAY if row["new_effective_date"] else DatePrecision.UNKNOWN),
+            knowledge=DateKnowledge(row[knowledge_col]),
+            uncertainty=row["new_effective_uncertainty"] if "new_effective_uncertainty" in keys else None,
+            original_text=row["new_effective_original_text"] if "new_effective_original_text" in keys else None,
+        )
+    elif row["new_effective_date"]:
+        new_effective = LegalDate.known(date.fromisoformat(row["new_effective_date"]))
     return AmendmentOperation(
         operation_id=row["operation_id"],
         operation_type=AmendmentOperationType(row["operation_type"]),
