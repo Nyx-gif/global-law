@@ -358,7 +358,10 @@ def _sniff_zip(data: bytes) -> DocumentFormat | None:
             mimetype = None
             if "mimetype" in names:
                 try:
-                    mimetype = zf.read("mimetype").decode("ascii", errors="ignore").strip()
+                    # B11: cap read; metadata-style classification, no extraction.
+                    with zf.open("mimetype") as member:
+                        raw_mimetype = member.read(512)
+                    mimetype = raw_mimetype.decode("ascii", errors="ignore").strip()
                 except Exception:
                     mimetype = None
     except (zipfile.BadZipFile, Exception):
@@ -991,6 +994,7 @@ class ImportPreview:
     original_source_reference: str | None = None
     source_version: str | None = None
     actor: str = "system"
+    source_type: SourceType = SourceType.UNKNOWN_PROVENANCE
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "acquired_at", ensure_utc(self.acquired_at))
@@ -1204,8 +1208,10 @@ class IngestionService:
 
         # rights gate
         src = self._resolve_source(source_id=source_id, source=source, rights_status=rights_status)
-        if self.synthetic_only and src.source_type != SourceType.SYNTHETIC:
-            notes.append("synthetic_only=True but source is not SYNTHETIC")
+        synthetic_block = self.synthetic_only and src.source_type != SourceType.SYNTHETIC
+        if synthetic_block:
+            notes.append("synthetic_only=True but source is not SYNTHETIC; blocked")
+            quarantine_reasons.append("UNTRUSTED_SOURCE")
         rights = check_rights(src, purpose=self.rights_purpose, approval=approval, now=current)
         would_block_rights = False
         if self.require_rights_gate and not rights.can_proceed:
@@ -1224,7 +1230,7 @@ class IngestionService:
             approval is not None and approval.is_valid(action=DEFAULT_APPROVAL_ACTION, target_id=source_id, now=current)
         )
 
-        would_quarantine = bool(quarantine_reasons) or validation.status == ValidationStatus.INVALID or not safe_format
+        would_quarantine = bool(quarantine_reasons) or validation.status == ValidationStatus.INVALID or not safe_format or synthetic_block
         # de-dup reasons preserving order
         seen: set[str] = set()
         qreasons: list[str] = []
@@ -1289,6 +1295,7 @@ class IngestionService:
             original_source_reference=original_source_reference or filename or source_reference or source_id,
             source_version=source_version,
             actor=actor,
+            source_type=src.source_type,
         )
 
     # dry-run alias
@@ -1344,6 +1351,11 @@ class IngestionService:
                     f"invalid/insufficient explicit approval for action='import' target={preview.approval_target!r}"
                 )
             approval_id = approval.approval_id
+
+        # B1: synthetic-only cannot be bypassed; re-check source type.
+        if self.synthetic_only and preview.source_type != SourceType.SYNTHETIC:
+            return ImportResult(status=ImportStatus.QUARANTINED, preview=preview, committed=False,
+                                notes=("synthetic_only=True but source is not SYNTHETIC; blocked",))
 
         # 3) quarantine suspicious/invalid docs (not imported); no release without separate approval
         if preview.would_quarantine:

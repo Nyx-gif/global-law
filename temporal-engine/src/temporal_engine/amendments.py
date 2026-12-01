@@ -1028,7 +1028,16 @@ def resolve_conflict_as_authorized_reviewer(
         action="resolve_conflict",
         target_id=conflict.conflict_id,
         require_scope=reviewer_authority,
+        now=resolved_at,  # A3: expiry checked at resolution time, not wall-clock
     )
+    # A5: no wildcard scope; approval scope must match reviewer authority,
+    # and a non-empty approval_id is mandatory for the audit trail.
+    if approval.scope == "*" or approval.scope != reviewer_authority:
+        raise ApprovalRequiredError(
+            "approval scope must exactly match reviewer authority (no wildcard)"
+        )
+    if not approval.approval_id:
+        raise ApprovalRequiredError("approval_id is required")
     if not reviewer_role.strip() or not reviewer_authority.strip():
         raise ValueError("reviewer role and authority are required")
     if not rationale.strip():
@@ -2115,7 +2124,9 @@ def _apply_operation(
 
     # ---- instrument-wide repeal -----------------------------------------
     if op_type == AmendmentOperationType.REPEAL_INSTRUMENT:
-        instruments_repealed.add(target)
+        # A12: partial repeal does not mark the instrument itself repealed.
+        if not _is_partial(op):
+            instruments_repealed.add(target)
         repealed_ids: list[str] = []
         for pid, st in sorted(states.items()):
             if st.instrument_id == target or pid == target:

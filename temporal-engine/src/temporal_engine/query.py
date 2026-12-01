@@ -21,7 +21,7 @@ from .domain import (
     ProvisionVersion,
     UncertaintyStatus,
 )
-from .temporal import VersionSelection, compare_versions, provision_at
+from .temporal import VersionSelection, compare_versions, is_known, provision_at
 
 REPEAL_OPERATIONS = {AmendmentOperationType.REPEAL_PROVISION, AmendmentOperationType.REPEAL_INSTRUMENT}
 
@@ -237,4 +237,6 @@ def _coerce_date(value: date | str) -> date:
 
 
 def _effective_sort(op: AmendmentOperation) -> str:
-    return op.effective_date.value.isoformat() if op.effective_date.value else "9999-12-31"
+    # A1: CONFLICTING/CONDITIONAL/UNKNOWN never sort as if known.
+    d = op.effective_date
+    return d.value.isoformat() if is_known(d) and d.value else "9999-12-31"

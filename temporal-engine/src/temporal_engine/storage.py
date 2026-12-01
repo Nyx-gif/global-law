@@ -27,6 +27,7 @@ from .domain import (
     Reversibility,
     TransactionInterval,
     ValidationStatus,
+    ensure_utc,
 )
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "migrations" / "001_initial.sql"
@@ -63,8 +64,8 @@ def _legal_date_from_json(value: dict[str, Any] | None, fallback: LegalDate | No
     parsed: date | None = date.fromisoformat(raw_value) if isinstance(raw_value, str) else None
     return LegalDate(
         value=parsed,
-        precision=DatePrecision(value.get("precision", DatePrecision.DAY.value)),
-        knowledge=DateKnowledge(value.get("knowledge", DateKnowledge.KNOWN.value)),
+        precision=DatePrecision(value.get("precision", DatePrecision.UNKNOWN.value)),
+        knowledge=DateKnowledge(value.get("knowledge", DateKnowledge.UNKNOWN.value)),
         uncertainty=value.get("uncertainty"),
         original_text=value.get("original_text"),
     )
@@ -73,7 +74,14 @@ def _legal_date_from_json(value: dict[str, Any] | None, fallback: LegalDate | No
 def _datetime_from_json(value: str | None) -> datetime | None:
     if value is None:
         return None
-    return datetime.fromisoformat(value)
+    return ensure_utc(datetime.fromisoformat(value))
+
+
+def _require_audit_timestamp(value: str | None, audit_id: str | None = None) -> datetime:
+    """Audit timestamps are mandatory; never fabricate a wall-clock value."""
+    if value is None:
+        raise ValueError(f"audit record {audit_id!r} has no occurred_at; refusing to fabricate time")
+    return ensure_utc(datetime.fromisoformat(value))
 
 
 def _legal_date_from_columns(
@@ -319,7 +327,7 @@ class SQLiteStorage:
                 actor=row["actor"],
                 action=row["action"],
                 target_id=row["target_id"],
-                occurred_at=_datetime_from_json(row["occurred_at"]) or datetime.now(timezone.utc),
+                occurred_at=_require_audit_timestamp(row["occurred_at"], row["audit_id"]),
                 details=json.loads(row["details"]),
                 tenant_id=row["tenant_id"],
             )
@@ -388,4 +396,5 @@ def _iso(value: date | None) -> str | None:
 
 
 def _iso_dt(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
+    # Persist UTC ISO-8601 so lexicographic ordering == chronological.
+    return ensure_utc(value).isoformat() if value else None

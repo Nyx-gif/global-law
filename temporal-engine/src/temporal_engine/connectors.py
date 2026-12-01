@@ -79,6 +79,9 @@ class FileConnector:
         for path in sorted(self.root.rglob("*")):
             if not path.is_file():
                 continue
+            # B10: never follow symlinks; keep the lexical name (no resolve()).
+            if path.is_symlink():
+                continue
             resolved = path.resolve()
             try:
                 resolved.relative_to(self.root)
@@ -89,10 +92,10 @@ class FileConnector:
         return tuple(refs)
 
     def fetch(self, ref: SourceDocumentRef) -> FetchedDocument:
-        # `safe_read_bytes` enforces containment, size, safe filename, read-only.
-        target = (self.root / ref.locator).resolve()
-        target.relative_to(self.root)
-        data = safe_read_bytes(str(target), base_dir=str(self.root))
+        # B10: don't resolve() away symlink evidence; `safe_read_bytes`
+        # (allow_symlinks=False) rejects symlinks + enforces containment/size.
+        target = self.root / ref.locator
+        data = safe_read_bytes(str(target), base_dir=str(self.root), allow_symlinks=False)
         return FetchedDocument(ref=ref, data=data, original_filename=ref.name)
 
     def detect(self, document: FetchedDocument) -> DocumentFormat:

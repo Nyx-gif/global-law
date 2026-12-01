@@ -102,10 +102,27 @@ def sha256_text(text: str, *, encoding: str = "utf-8", normalize_newlines: bool 
     return hashlib.sha256(text.encode(encoding)).hexdigest()
 
 
-def sha256_file(path: str, *, chunk_size: int = 1 << 20) -> str:
-    """Streaming SHA-256 of a file, read-only. No external dependencies."""
+def sha256_file(path: str, *, chunk_size: int = 1 << 20, base_dir: str | None = None, max_bytes: int | None = None) -> str:
+    """Streaming SHA-256 of a file, read-only. No external dependencies.
+
+    B12: when ``base_dir`` is given, enforce path containment; symlinks are
+    rejected; no shell; no network; no execution.  When ``max_bytes`` is
+    given, refuse files larger than the cap.  SHA-256 proves *integrity*,
+    never source authenticity.  Without ``base_dir`` this remains a
+    trusted-path utility, not safe intake (use ``safe_read_bytes``).
+    """
+    from .security import check_path_within, safe_read_bytes, MAX_DOCUMENT_BYTES
+
+    if base_dir is not None:
+        data = safe_read_bytes(path, base_dir=base_dir, max_bytes=max_bytes if max_bytes is not None else MAX_DOCUMENT_BYTES)
+        return hashlib.sha256(data).hexdigest()
+
+    if max_bytes is not None:
+        data = safe_read_bytes(path, max_bytes=max_bytes)
+        return hashlib.sha256(data).hexdigest()
+
     h = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with open(path, "rb") as fh:  # read-only; never execute
         while True:
             chunk = fh.read(chunk_size)
             if not chunk:

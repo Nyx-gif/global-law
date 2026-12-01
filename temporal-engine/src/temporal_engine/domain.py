@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Mapping, Sequence
+from types import MappingProxyType
 
 
 class JurisdictionLevel(str, Enum):
@@ -245,8 +246,31 @@ class LegalInterval:
     start_inclusive: bool = True
     end_inclusive: bool = False
 
+    def __post_init__(self) -> None:
+        # Well-formedness: a known start cannot be after a known end.
+        if (
+            self.start.knowledge == DateKnowledge.KNOWN
+            and self.end.knowledge == DateKnowledge.KNOWN
+            and self.start.value is not None
+            and self.end.value is not None
+            and self.start.value > self.end.value
+        ):
+            raise ValueError(
+                f"inverted legal interval: start {self.start.value} > end {self.end.value}"
+            )
+
     def contains(self, as_of: date) -> bool | None:
-        if self.start.knowledge == DateKnowledge.UNKNOWN or self.end.knowledge == DateKnowledge.UNKNOWN:
+        # OD-TIME-006: CONFLICTING / CONDITIONAL are never treated as known;
+        # unknown boundaries make membership indeterminate, not False/True.
+        if self.start.knowledge in (
+            DateKnowledge.UNKNOWN,
+            DateKnowledge.CONFLICTING,
+            DateKnowledge.CONDITIONAL,
+        ) or self.end.knowledge in (
+            DateKnowledge.UNKNOWN,
+            DateKnowledge.CONFLICTING,
+            DateKnowledge.CONDITIONAL,
+        ):
             return None
         if self.start.knowledge == DateKnowledge.BEFORE_RECORD:
             start_ok = True
@@ -273,9 +297,11 @@ class TransactionInterval:
     superseded_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        ensure_utc(self.recorded_at)
+        # OD-TIME: store UTC; `ensure_utc` rejects naive datetimes, then we
+        # re-assign so persistence/ordering always uses `+00:00`.
+        object.__setattr__(self, "recorded_at", ensure_utc(self.recorded_at))
         if self.superseded_at is not None:
-            ensure_utc(self.superseded_at)
+            object.__setattr__(self, "superseded_at", ensure_utc(self.superseded_at))
             if self.superseded_at < self.recorded_at:
                 raise ValueError("superseded_at cannot precede recorded_at")
 
@@ -350,7 +376,8 @@ class EvidenceRecord:
     human_review_status: HumanReviewStatus = HumanReviewStatus.NOT_REVIEWED
 
     def __post_init__(self) -> None:
-        ensure_utc(self.acquisition_timestamp)
+        # Store UTC; `ensure_utc` rejects naive datetimes first.
+        object.__setattr__(self, "acquisition_timestamp", ensure_utc(self.acquisition_timestamp))
         if not self.document_hash:
             raise ValueError("document_hash is required; checksum alone does not prove authenticity")
 
@@ -492,6 +519,14 @@ class AmendmentOperation:
     def __post_init__(self) -> None:
         if not self.evidence_id and not self.evidence_ids:
             raise ValueError("AmendmentOperation requires evidence reference")
+        # A6: validate types so replay never crashes on raw injected values;
+        # invalid operation_type / dates are rejected, not silently accepted.
+        if not isinstance(self.operation_type, AmendmentOperationType):
+            object.__setattr__(self, "operation_type", AmendmentOperationType(self.operation_type))
+        if not isinstance(self.effective_date, LegalDate):
+            raise ValueError("AmendmentOperation.effective_date must be a LegalDate")
+        if self.new_effective_date is not None and not isinstance(self.new_effective_date, LegalDate):
+            raise ValueError("AmendmentOperation.new_effective_date must be a LegalDate or None")
 
 
 @dataclass(frozen=True)
@@ -552,7 +587,10 @@ class AuditRecord:
     tenant_id: str | None = None
 
     def __post_init__(self) -> None:
-        ensure_utc(self.occurred_at)
+        # OD-TIME: store UTC; reject naive; never rely on original offset.
+        object.__setattr__(self, "occurred_at", ensure_utc(self.occurred_at))
+        # B7: frozen record + immutable details mapping.
+        object.__setattr__(self, "details", MappingProxyType(dict(self.details)))
 
 
 @dataclass(frozen=True)
@@ -606,7 +644,8 @@ class ConflictResolution:
                 "previous_status must be an unresolved conflict state; "
                 f"got {self.previous_status.value!r}"
             )
-        ensure_utc(self.resolved_at)
+        # OD-LEGAL: store UTC; reject naive; normalize offsets.
+        object.__setattr__(self, "resolved_at", ensure_utc(self.resolved_at))
 
 
 @dataclass(frozen=True)

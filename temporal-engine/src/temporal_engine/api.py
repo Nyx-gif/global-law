@@ -12,6 +12,7 @@ from typing import Callable, Mapping, Sequence
 
 from .domain import AmendmentOperation, AuditRecord, EvidenceRecord, LegalCitation, LegalInstrument, ProvisionVersion, UncertaintyStatus, utc_now
 from .query import HistoricalComparison, Provenance, QueryResult, TemporalQueryEngine
+from .security import redact_secrets
 
 API_VERSION = "v1"
 OPENAPI_PATH = Path(__file__).resolve().parents[2] / "openapi.json"
@@ -72,6 +73,21 @@ class ApiResponse:
     request_id: str | None = None
 
 
+#: Known actions; anything else is denied even before the authorizer runs.
+KNOWN_ACTIONS = frozenset({
+    "retrieve_instrument",
+    "retrieve_legal_provision",
+    "retrieve_bitemporal",
+    "compare",
+    "amendment_history",
+    "repeal_history",
+    "source_evidence",
+    "citation",
+    "uncertainty",
+    "health",
+})
+
+
 class AuthorizationExtension:
     """Default-deny authorization extension point.
 
@@ -114,26 +130,35 @@ class ApiService:
         self.instruments = tuple(instruments)
 
     def _check(self, context: AuthContext | None, action: str, target_id: str) -> None:
-        if context is None:
+        if context is None or not isinstance(context, AuthContext):
             allowed, reason = False, "missing authorization context"
         elif self.authorizer is None:
             allowed, reason = False, "no authorizer configured (default deny)"
-        elif not action:
-            allowed, reason = False, "unknown action"
+        elif not action or not target_id or action not in KNOWN_ACTIONS:
+            allowed, reason = False, "unknown action" if action not in KNOWN_ACTIONS else "unknown action or empty target"
         else:
-            allowed = bool(self.authorizer.authorize(context, action, target_id))
-            reason = (
-                "granted by authorizer"
-                if allowed
-                else "denied by authorizer: actor, action or target not approved"
-            )
+            try:
+                authorizer_result = self.authorizer.authorize(context, action, target_id)
+            except Exception:
+                # An authorizer that errors fails CLOSED, is audited, and is
+                # surfaced as PermissionError (never propagated raw / no loss).
+                allowed, reason = False, "authorizer error"
+            else:
+                # Only an explicit boolean True grants; any truthy non-bool,
+                # "false", 1, etc. is treated as deny.
+                allowed = authorizer_result is True
+                reason = (
+                    "granted by authorizer"
+                    if allowed
+                    else "denied by authorizer: actor, action or target not approved"
+                )
         decision = AuthorizationDecision(
             action=action,
             target_id=target_id,
-            actor=context.actor if context is not None else None,
+            actor=context.actor if isinstance(context, AuthContext) else None,
             allowed=allowed,
             reason=reason,
-            context=context,
+            context=context if isinstance(context, AuthContext) else None,
         )
         if self.audit:
             self.audit(decision)
@@ -220,23 +245,25 @@ def storage_audit_recorder(append_audit: Callable[[AuditRecord], None]) -> Calla
         nonlocal sequence
         sequence += 1
         context = decision.context
+        # B8: never persist secret-like material into the append-only audit log.
+        safe = lambda v: redact_secrets(str(v))  # noqa: E731
         details = {
             "decision": "ALLOW" if decision.allowed else "DENY",
-            "reason": decision.reason,
-            "actor": decision.actor or "missing-context",
-            "tenant_id": (context.tenant_id if context is not None else None) or "",
-            "roles": ",".join(context.roles) if context is not None else "",
-            "scopes": ",".join(context.scopes) if context is not None else "",
+            "reason": safe(decision.reason),
+            "actor": safe(decision.actor or "missing-context"),
+            "tenant_id": safe((context.tenant_id if context is not None else None) or ""),
+            "roles": safe(",".join(context.roles) if context is not None else ""),
+            "scopes": safe(",".join(context.scopes) if context is not None else ""),
         }
         append_audit(
             AuditRecord(
-                audit_id=f"authz-{decision.action}-{sequence}-{utc_now().timestamp()}",
+                audit_id=f"authz-{safe(decision.action)}-{sequence}-{utc_now().timestamp()}",
                 actor=details["actor"],
-                action=f"authorization.{decision.action}",
-                target_id=decision.target_id,
+                action=safe(f"authorization.{decision.action}"),
+                target_id=safe(decision.target_id),
                 occurred_at=utc_now(),
                 details=details,
-                tenant_id=context.tenant_id if context is not None else None,
+                tenant_id=(redact_secrets(context.tenant_id) if context is not None and context.tenant_id else None),
             )
         )
 

@@ -116,7 +116,8 @@ RIGHTS_TRANSITIONS: Mapping[RightsStatus, frozenset[RightsStatus]] = {
     RIGHTS_UNDER_REVIEW: frozenset(RightsStatus),
     REUSE_ALLOWED: frozenset(RightsStatus),
     REUSE_ALLOWED_WITH_CONDITIONS: frozenset(RightsStatus),
-    REUSE_PROHIBITED: frozenset(RightsStatus),
+    # B4 / OD-RIGHTS-008: REUSE_PROHIBITED is terminal; no approval can clear it.
+    REUSE_PROHIBITED: frozenset({REUSE_PROHIBITED}),
     OWNER_APPROVAL_REQUIRED: frozenset(RightsStatus),
 }
 
@@ -348,6 +349,11 @@ def _validate_source(source: SourceDocument) -> None:
         raise SourceValidationError("source_url_or_location is required")
     if not isinstance(source.source_type, SourceType):
         raise SourceValidationError("source_type must be a SourceType")
+    # B9: OFFICIAL_PRIMARY requires evidence-backed classification.
+    if source.source_type == SourceType.OFFICIAL_PRIMARY and not source.supporting_evidence:
+        raise SourceValidationError(
+            "OFFICIAL_PRIMARY requires evidence-backed classification (non-empty supporting_evidence)"
+        )
     if not source.jurisdiction_id or not source.jurisdiction_id.strip():
         raise SourceValidationError("jurisdiction_id is required")
     if not isinstance(source.coverage_period, LegalInterval):
@@ -485,10 +491,11 @@ class SourceRegistry:
         """Change a source's rights state with validation + approval rules.
 
         Entering allowed reuse (``REUSE_ALLOWED`` /
-        ``REUSE_ALLOWED_WITH_CONDITIONS``) from a non-allowed state, or
-        clearing ``REUSE_PROHIBITED``, requires explicit
-        :class:`~temporal_engine.security.Approval` matching
-        ``target_id == source_id``.
+        ``REUSE_ALLOWED_WITH_CONDITIONS``) from a non-allowed state requires
+        explicit :class:`~temporal_engine.security.Approval` matching
+        ``target_id == source_id``.  ``REUSE_PROHIBITED`` is terminal
+        (OD-RIGHTS-008): it cannot be cleared by any approval; a rights
+        mutation must first set another state, which is disallowed.
         """
         new = _coerce_rights(rights_status)
         current = self.get(source_id)

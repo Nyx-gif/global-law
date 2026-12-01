@@ -765,8 +765,15 @@ class Approval:
         target_id: str | None = None,
         now: datetime | None = None,
         require_scope: str | None = None,
+        actor: str | None = None,
     ) -> bool:
-        """True if this approval matches action/target and has not expired."""
+        """True if this approval matches action/target and has not expired.
+
+        B3: when ``actor`` is given, ``self.actor`` must equal it; the
+        approval cannot satisfy a request from a different actor.
+        """
+        if actor is not None and self.actor != actor:
+            return False
         if action is not None and self.action != action:
             return False
         if target_id is not None and self.target_id != target_id:
@@ -786,8 +793,9 @@ class Approval:
         target_id: str,
         now: datetime | None = None,
         require_scope: str | None = None,
+        actor: str | None = None,
     ) -> None:
-        if not self.is_valid(action=action, target_id=target_id, now=now, require_scope=require_scope):
+        if not self.is_valid(action=action, target_id=target_id, now=now, require_scope=require_scope, actor=actor):
             raise ApprovalRequiredError(
                 f"valid explicit approval required for action={action!r} target={target_id!r}"
             )

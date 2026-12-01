@@ -52,10 +52,13 @@ class IngestionSecurityTests(unittest.TestCase):
         source = synthetic_source(source_id="synthetic-source")
         from temporal_engine.connectors import FetchedDocument, SourceDocumentRef
         doc = FetchedDocument(ref=SourceDocumentRef(source_id=source.source_id, locator="x.txt", name="x.txt"), data=SYNTHETIC, original_filename="x.txt")
-        original = doc.data
+        original = bytes(doc.data)
         text = SanitizedTextExtractor().extract_text(doc)
         self.assertIsNotNone(text)
+        # B16: assert against an independent copy AND the original payload,
+        # not `doc.data == doc.data`; original bytes are never mutated.
         self.assertEqual(doc.data, original)
+        self.assertEqual(doc.data, SYNTHETIC)
         self.assertEqual(ConservativeNormalizer().normalize("a  b\nc"), "a b c")
 
 
