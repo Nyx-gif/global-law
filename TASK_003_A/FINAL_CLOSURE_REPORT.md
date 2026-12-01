@@ -1,6 +1,6 @@
 # FINAL CLOSURE REPORT — TASK 003-A
 
-**Final Decision: `MERGE_REVIEW_READY_WITH_NONBLOCKING_LIMITATIONS`.**
+**Final Decision: `READY_WITH_DOCUMENTED_NONBLOCKING_LIMITATIONS`.**
 Merge-*review* readiness of the synthetic-only engineering on
 `work/temporal-engine-foundation`; **not** automatic merging, **not**
 production readiness, **not** legal correctness. Nothing in this report
@@ -174,4 +174,4 @@ No unresolved Critical/High; all safe engineering done; retention + OD-LEGAL
 + DatePrecision + default-deny + audit + security + tests + docs
 consistent; limitations non-blocking + documented; owner-only/external
 gates honest; **not** production/real-data; **not** auto-merged. →
-`MERGE_REVIEW_READY_WITH_NONBLOCKING_LIMITATIONS`.
+`READY_WITH_DOCUMENTED_NONBLOCKING_LIMITATIONS`.
