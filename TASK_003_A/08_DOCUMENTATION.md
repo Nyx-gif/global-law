@@ -34,7 +34,11 @@ implemented and tested behavior:
 - **Retention (OD-RET)**: not unconditional permanent; `DEFAULT_VARIANT_KIND =
   "RETAIN_INDEFINITE"`; no `"permanent"`; `RetentionClass`/`RetentionMode`/
   `RetentionAction`; `RetentionPolicy.action_for` decides only, never deletes;
-  legal hold wins; `DEFAULT_RETENTION_POLICY` retains `EVIDENCE`+`AUDIT`;
+  `UNSPECIFIED`+missing+invalid retain conservatively (cannot authorize
+  deletion); legal hold wins; `DEFAULT_RETENTION_POLICY`=
+  `default-no-automatic-deletion` (originals always retained + evidence+audit
+  + DERIVED/CORRECTION conservative + not owner-approved indefinite for every
+  class + durations owner/legal OD-RET-002);
   append-only triggers; no production migration, no data deletion.
 - **Authenticity**: SHA-256 ≠ authenticity (OD-AUTH-004); `OFFICIAL_PRIMARY`
   evidence-backed (OD-AUTH-001); `RIGHTS_UNKNOWN`; no scraping/paywall

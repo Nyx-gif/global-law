@@ -160,10 +160,14 @@ class RetentionClass(str, Enum):
 class RetentionMode(str, Enum):
     """How long records of a class are retained.
 
-    Retention is always an explicit policy decision; no record is retained
-    "forever" by an implicit hard-coded rule.
+    Retention is an explicit policy decision, never an implicit one.  Any
+    mode other than ``RETAIN_UNTIL`` retains; missing/invalid policy can
+    never authorize deletion.  ``UNSPECIFIED`` marks retention that has not
+    been decided (owner/legal input pending); it is retained conservatively
+    and is NOT an owner-approved indefinite-retention claim.
     """
 
+    UNSPECIFIED = "UNSPECIFIED"
     RETAIN_INDEFINITE = "RETAIN_INDEFINITE"
     RETAIN_UNTIL = "RETAIN_UNTIL"
     LEGAL_HOLD = "LEGAL_HOLD"
@@ -177,8 +181,10 @@ class RetentionAction(str, Enum):
 
 
 #: OD-RET: default ``ProvisionVersion.variant_kind`` label.  Retention is
-#: governed by :class:`RetentionPolicy`; the former unconditional
-#: ``"permanent"`` literal was removed from domain, amendments and schema.
+#: governed by :class:`RetentionPolicy`; this label is NOT a retention-policy
+#: grant and NOT owner-approved retention duration; nothing is ever deleted
+#: automatically.  The former unconditional ``"permanent"`` literal was
+#: removed from domain, amendments and schema.
 DEFAULT_VARIANT_KIND: str = RetentionMode.RETAIN_INDEFINITE.value
 
 
@@ -614,10 +620,18 @@ class RetentionRule:
     """
 
     retention_class: RetentionClass
-    mode: RetentionMode = RetentionMode.RETAIN_INDEFINITE
+    #: Default UNSPECIFIED: no duration decided; retained conservatively,
+    #: cannot authorize deletion.  An owner-approved duration must name a mode.
+    mode: RetentionMode = RetentionMode.UNSPECIFIED
     retain_until: date | None = None
 
     def __post_init__(self) -> None:
+        # Invalid configuration must never be silently accepted; coerce
+        # string forms but reject unknown class/mode values.
+        if not isinstance(self.retention_class, RetentionClass):
+            object.__setattr__(self, "retention_class", RetentionClass(self.retention_class))
+        if not isinstance(self.mode, RetentionMode):
+            object.__setattr__(self, "mode", RetentionMode(self.mode))
         if self.mode is RetentionMode.RETAIN_UNTIL and self.retain_until is None:
             raise ValueError("RETAIN_UNTIL requires retain_until")
         if self.mode is not RetentionMode.RETAIN_UNTIL and self.retain_until is not None:
@@ -632,9 +646,13 @@ class RetentionPolicy:
 
     Replaces the former unconditional permanent-retention defaults.
     The policy only ever *reports* a decision (``RETAIN`` or
-    ``ELIGIBLE_FOR_AUTHORIZED_DELETION``); it never deletes anything.
-    Evidence and audit classes are retained indefinitely unless the owner
-    records a different decision, and a legal hold always wins.
+    ``ELIGIBLE_FOR_AUTHORIZED_DELETION``); it never deletes anything, and
+    deletion eligibility requires an explicit ``RETAIN_UNTIL`` rule whose
+    date has passed (and no Legal Hold).  Missing or ``UNSPECIFIED`` rules
+    retain conservatively and never authorize deletion.  A legal hold always
+    wins.  Actual retention *durations* are an owner/legal decision, not an
+    engineering default; no class is silently granted owner-approved
+    indefinite retention by this policy object.
     """
 
     policy_id: str
@@ -663,7 +681,15 @@ class RetentionPolicy:
         as_of: date,
         hold_classes: frozenset[RetentionClass] = frozenset(),
     ) -> RetentionAction:
-        """Decide (never execute) the retention action for a record class."""
+        """Decide (never execute) the retention action for a record class.
+
+        Only an explicit ``RETAIN_UNTIL`` rule whose ``retain_until`` has
+        passed can yield ``ELIGIBLE_FOR_AUTHORIZED_DELETION``.  Legal Hold
+        (policy-wide or per-class) always wins; missing, ``UNSPECIFIED``,
+        ``RETAIN_INDEFINITE`` or ``LEGAL_HOLD`` rules always retain.  This
+        never deletes and never authorizes deletion from missing/invalid
+        policy information.
+        """
         if self.legal_hold or retention_class in hold_classes:
             return RetentionAction.RETAIN
         rule = self.rule_for(retention_class)
@@ -674,21 +700,31 @@ class RetentionPolicy:
             return RetentionAction.RETAIN
         if rule.mode is RetentionMode.RETAIN_INDEFINITE:
             return RetentionAction.RETAIN
+        if rule.mode is RetentionMode.UNSPECIFIED:
+            return RetentionAction.RETAIN
         assert rule.retain_until is not None  # validated in RetentionRule
         if as_of <= rule.retain_until:
             return RetentionAction.RETAIN
         return RetentionAction.ELIGIBLE_FOR_AUTHORIZED_DELETION
 
 
-#: OD-RET: default policy.  Evidence and audit records are retained
-#: indefinitely; nothing is deleted by this policy.
+#: OD-RET: default policy.  NOTHING is deleted by this policy.
+#:
+#: Conservative safe defaults, NOT a legally-approved retention schedule:
+#:  * originals are always retained, no history rewrite (recorded OD-RET-001);
+#:  * evidence integrity and audit history are never silently destroyed;
+#:  * these classes are retained conservatively (and, with no deletion path,
+#:    effectively indefinitely) but retention *durations* are an owner/legal
+#:    decision made later (OD-RET-002), not an indefinite-retention claim;
+#:  * DERIVED / CORRECTION have no explicit rule -> retained conservatively;
+#:  * retention can be made explicit (``RETAIN_UNTIL`` / ``LEGAL_HOLD`` /
+#:    ``RETAIN_INDEFINITE``) per class by an authorized policy;
+#:  * ``action_for`` only ever *reports*; it never executes a deletion.
 DEFAULT_RETENTION_POLICY = RetentionPolicy(
-    policy_id="default-indefinite-retention",
+    policy_id="default-no-automatic-deletion",
     rules=(
         RetentionRule(RetentionClass.ORIGINAL, RetentionMode.RETAIN_INDEFINITE),
-        RetentionRule(RetentionClass.DERIVED, RetentionMode.RETAIN_INDEFINITE),
         RetentionRule(RetentionClass.EVIDENCE, RetentionMode.RETAIN_INDEFINITE),
         RetentionRule(RetentionClass.AUDIT, RetentionMode.RETAIN_INDEFINITE),
-        RetentionRule(RetentionClass.CORRECTION, RetentionMode.RETAIN_INDEFINITE),
     ),
 )

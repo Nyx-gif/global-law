@@ -76,15 +76,27 @@ resolve; already-resolved conflicts cannot be re-resolved. The engine emits
 Retention is an explicit policy, **not** unconditional permanent retention.
 
 - `DEFAULT_VARIANT_KIND = "RETAIN_INDEFINITE"`; `ProvisionVersion.variant_kind`
-  and the `provision_versions` schema default match; no `"permanent"` literal.
+  and the `provision_versions` schema default match; no `"permanent"` literal;
+  **this label is not a retention-policy grant** (retention is governed by
+  `RetentionPolicy`; nothing is auto-deleted).
 - `RetentionPolicy` + `RetentionRule` per `RetentionClass`
   (`ORIGINAL | DERIVED | EVIDENCE | AUDIT | CORRECTION`); modes
-  `RETAIN_INDEFINITE | RETAIN_UNTIL | LEGAL_HOLD`.
+  `UNSPECIFIED | RETAIN_INDEFINITE | RETAIN_UNTIL | LEGAL_HOLD`.
 - `RetentionPolicy.action_for(...)` **decides only**, returns
-  `RETAIN` or `ELIGIBLE_FOR_AUTHORIZED_DELETION`; it never deletes. Legal
-  hold always wins; unknown class retains conservatively. No unapproved
-  automatic deletion.
-- `DEFAULT_RETENTION_POLICY` retains `EVIDENCE` and `AUDIT` indefinitely.
+  `RETAIN` or `ELIGIBLE_FOR_AUTHORIZED_DELETION`; it never deletes.
+  **Only** an explicit `RETAIN_UNTIL` rule whose date has passed can yield
+  `ELIGIBLE_FOR_AUTHORIZED_DELETION`, which is not an executed deletion.
+  Legal hold always wins; `UNSPECIFIED`, missing, or invalid rules retain
+  conservatively and can never authorize deletion; no unapproved automatic
+  deletion.
+- `DEFAULT_RETENTION_POLICY` = `default-no-automatic-deletion`, **not** a
+  legally-approved retention schedule and **not** unconditional permanent
+  retention for every class: originals always retained, no history rewrite
+  (recorded OD-RET-001); `EVIDENCE` and `AUDIT` are retained and never
+  silently destroyed; `DERIVED`/`CORRECTION` have no rule (conservative
+  retention); **retention durations are an owner/legal decision made later
+  (OD-RET-002)**; any class can be made explicit by an authorized policy.
+  Nothing is deleted by this policy.
 - Original source, provenance, evidence and append-only audit trail are
   preserved; storage triggers forbid `UPDATE`/`DELETE` on append-only tables.
 - Actual deletion, legal hold administration and backup/archive policy are
