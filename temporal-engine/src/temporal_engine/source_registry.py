@@ -428,6 +428,10 @@ class SourceRegistry:
                         "cannot change license_or_rights_status via register(allow_duplicate); "
                         "use set_rights_status or apply_rights_review"
                     )
+                if existing.commercial_use_status != source.commercial_use_status:
+                    raise SourceRegistryError(
+                        "cannot change commercial_use_status via register(allow_duplicate)"
+                    )
             self._sources[source.source_id] = source
             return source
 
