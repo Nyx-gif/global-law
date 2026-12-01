@@ -1216,6 +1216,7 @@ class IngestionService:
             src, purpose=self.rights_purpose, approval=approval, now=current,
             jurisdiction=src.jurisdiction_id, as_of=current.date(),
             grants=tuple(self.registry._rights_grants.get(src.source_id, ())),
+            reviews=tuple(self.registry._rights_reviews.get(src.source_id, ())),
         )
         would_block_rights = False
         if self.require_rights_gate and not rights.can_proceed:
@@ -1355,6 +1356,7 @@ class IngestionService:
                 src, purpose=self.rights_purpose, approval=approval, now=current,
                 jurisdiction=src.jurisdiction_id, as_of=current.date(),
                 grants=tuple(self.registry._rights_grants.get(src.source_id, ())),
+                reviews=tuple(self.registry._rights_reviews.get(src.source_id, ())),
             )
             if not recheck.can_proceed:
                 return ImportResult(status=ImportStatus.BLOCKED_RIGHTS, preview=preview, committed=False,
@@ -1382,9 +1384,9 @@ class IngestionService:
                 raise ApprovalRequiredError(
                     f"explicit approval required to import target {preview.approval_target!r}"
                 )
-            if not approval.is_valid(action=DEFAULT_APPROVAL_ACTION, target_id=preview.approval_target, now=current):
+            if not approval.is_valid(action=DEFAULT_APPROVAL_ACTION, target_id=src.source_id, now=current):
                 raise ApprovalRequiredError(
-                    f"invalid/insufficient explicit approval for action='import' target={preview.approval_target!r}"
+                    f"invalid/insufficient explicit approval for action='import' target={src.source_id!r}"
                 )
             approval_id = approval.approval_id
 
@@ -1393,14 +1395,48 @@ class IngestionService:
             return ImportResult(status=ImportStatus.QUARANTINED, preview=preview, committed=False,
                                 notes=("synthetic_only=True but source is not SYNTHETIC; blocked",))
 
-        # 3) quarantine suspicious/invalid docs (not imported); no release without separate approval
-        if preview.would_quarantine:
+        # 3) quarantine suspicious/invalid docs (not imported); no release without separate approval.
+        # F4/TASK 003-A: `preview` is NOT trusted; recompute quarantine server-side
+        # from the preserved original bytes; verify sha256/byte_length match the artifact.
+        _orig = preview.original_artifact
+        _orig_bytes = _orig.original_bytes
+        _orig_name = _orig.original_filename
+        # verify caller did not forge sha256/byte_length vs the preserved artifact
+        if preview.sha256 != _orig.sha256 or preview.byte_length != len(_orig_bytes):
+            return ImportResult(status=ImportStatus.REJECTED, preview=preview, committed=False, approval_id=approval_id,
+                                original_artifact=_orig, notes=("preview sha256/byte_length does not match preserved original",))
+        # recompute quarantine predicate from preserved original bytes
+        _re_det = detect_format(_orig_bytes, filename=_orig_name)
+        _re_dangerous = scan_for_dangerous_content(_orig_bytes)
+        _re_safe_format = _re_det.safe and not _re_dangerous and not is_executable_content(_orig_bytes)
+        if _orig_name is not None and (not is_safe_filename(_orig_name) or has_dangerous_extension(_orig_name)):
+            _re_safe_format = False
+        _re_validation = validate_document(
+            _orig_bytes, filename=_orig_name, source_id=src.source_id, format_detection=_re_det,
+            max_bytes=self.max_document_bytes, original_preserved=True,
+        )
+        _re_quarantine_reasons = list(preview.quarantine_reasons) + (
+            [QuarantineReason.EXECUTABLE_CONTENT.value] if is_executable_content(_orig_bytes) else []
+        ) + ([QuarantineReason.DANGEROUS_CONTENT.value] if _re_dangerous else []) + (
+            [QuarantineReason.VALIDATION_FAILED.value] if _re_validation.status == ValidationStatus.INVALID else []
+        ) + ([] if _re_safe_format else [QuarantineReason.UNSAFE_FORMAT.value]) + (
+            [QuarantineReason.UNSAFE_FILENAME.value] if (_orig_name is not None and not is_safe_filename(_orig_name)) else []
+        )
+        _server_would_quarantine = (
+            bool(preview.would_quarantine)
+            or not _re_safe_format
+            or _re_validation.status == ValidationStatus.INVALID
+            or _re_validation.status == ValidationStatus.INVALID
+            or bool(_re_dangerous)
+            or is_executable_content(_orig_bytes)
+        )
+        if _server_would_quarantine:
             rec = self.quarantine.quarantine(
                 preview.original_artifact.copy_bytes(),
                 source_id=preview.source_id,
                 original_filename=preview.original_filename,
-                reasons=preview.quarantine_reasons or (QuarantineReason.VALIDATION_FAILED.value,),
-                detail="; ".join(preview.quarantine_reasons),
+                reasons=tuple(dict.fromkeys(_re_quarantine_reasons)) or (QuarantineReason.VALIDATION_FAILED.value,),
+                detail="; ".join(dict.fromkeys(_re_quarantine_reasons)),
                 quarantined_at=current,
                 actor=who,
             )

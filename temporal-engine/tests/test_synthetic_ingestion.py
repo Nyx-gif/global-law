@@ -58,6 +58,7 @@ from temporal_engine.source_registry import (
     REUSE_PROHIBITED,
     RIGHTS_UNKNOWN,
     RightsGateDecision,
+    RightsReview,
     SourceRegistry,
     check_rights,
     synthetic_source,
@@ -81,6 +82,27 @@ def synth_source(sid="S1", rights=REUSE_ALLOWED, **kw):
 
 def approval(actor="tester", action="import", target="S1", **kw):
     return Approval.grant(actor=actor, action=action, target_id=target, **kw)
+
+
+def grant_allowed(reg, sid, *, proposed=REUSE_ALLOWED, purpose="import", jurisdiction="SYNTHETIC_JURISDICTION"):
+    """SYNTHETIC_NOT_REAL_EGYPTIAN_LAW: apply a synthetic authorized scoped
+    RightsReview so `check_rights` can produce a valid matching grant.
+    A rights status alone never authorizes; this records an authorized review."""
+    cur = reg.get(sid).license_or_rights_status
+    rev = RightsReview(
+        review_id=f"rr-{sid}", source_id=sid, previous_status=cur, proposed_status=proposed,
+        evidence_ids=("ev",), evidence_integrity=("sha256:" + "0" * 64,),
+        evidence_type="LICENSE", evidence_origin="SYNTHETIC_TEST_OWNER", evidence_date=None,
+        applicable_period="2026+", permitted_use=purpose, restrictions=(), jurisdiction=jurisdiction,
+        reviewer_id="rev", reviewer_authority="rights-reviewer", reviewer_role="authorized-reviewer",
+        reviewed_at=datetime.now(timezone.utc), rationale="synthetic grant", approval_id="ap",
+        unresolved_limitations=(),
+    )
+    reg.apply_rights_review(
+        sid, rev,
+        Approval.grant(actor="rev", action="rights_review", target_id=sid, scope="rights-reviewer", approval_id="ap"),
+    )
+    return reg
 
 
 class TestSourceRegistryRights(unittest.TestCase):
@@ -112,7 +134,9 @@ class TestSourceRegistryRights(unittest.TestCase):
     def test_rights_states_default_deny(self):
         self.assertFalse(check_rights(synth_source(rights=RIGHTS_UNKNOWN)).can_proceed)
         self.assertFalse(check_rights(synth_source(rights=REUSE_PROHIBITED)).can_proceed)
-        self.assertTrue(check_rights(synth_source(rights=REUSE_ALLOWED)).can_proceed)
+        # TASK 003-A: a rights status alone NEVER authorizes reuse; no valid
+        # matching authorized RightsGrant -> DENY (positive case needs a grant).
+        self.assertFalse(check_rights(synth_source(rights=REUSE_ALLOWED)).can_proceed)
 
     def test_prohibited_cannot_be_overridden_by_approval(self):
         s = synth_source(rights=REUSE_PROHIBITED)
@@ -123,10 +147,13 @@ class TestSourceRegistryRights(unittest.TestCase):
     def test_owner_approval_required(self):
         s = synth_source(rights=OWNER_APPROVAL_REQUIRED)
         d = check_rights(s)
-        self.assertEqual(d.decision, RightsGateDecision.REQUIRE_APPROVAL)
+        # TASK 003-A: OWNER_APPROVAL_REQUIRED -> DENY until authorized review;
+        # a generic Approval is never a substitute for a scoped RightsGrant.
+        self.assertEqual(d.decision, RightsGateDecision.DENY)
         self.assertTrue(d.approval_required)
+        self.assertFalse(d.can_proceed)
         d2 = check_rights(s, approval=approval(target="S1"))
-        self.assertTrue(d2.can_proceed)
+        self.assertFalse(d2.can_proceed)
 
     def test_approval_target_must_match(self):
         s = synth_source(rights=OWNER_APPROVAL_REQUIRED)
@@ -134,18 +161,30 @@ class TestSourceRegistryRights(unittest.TestCase):
         self.assertFalse(d.can_proceed)
 
     def test_allowed_with_conditions(self):
+        # TASK 003-A: REUSE_ALLOWED_WITH_CONDITIONS without a valid matching
+        # authorized RightsGrant -> DENY; with a scoped grant + restrictions
+        # -> ALLOW_WITH_CONDITIONS, restrictions surfaced.
         s = synth_source(rights=REUSE_ALLOWED_WITH_CONDITIONS, reuse_restrictions=("attribution",))
-        d = check_rights(s)
+        self.assertEqual(check_rights(s).decision, RightsGateDecision.DENY)
+        reg = SourceRegistry([synth_source("C", rights=REUSE_ALLOWED_WITH_CONDITIONS, reuse_restrictions=("attribution",))])
+        grant_allowed(reg, "C", proposed=REUSE_ALLOWED_WITH_CONDITIONS, purpose="import", jurisdiction="SYNTHETIC_JURISDICTION")
+        d = reg.check_rights("C", purpose="import", jurisdiction="SYNTHETIC_JURISDICTION", as_of=datetime(2026, 6, 1).date())
         self.assertEqual(d.decision, RightsGateDecision.ALLOW_WITH_CONDITIONS)
         self.assertTrue(d.can_proceed)
         self.assertIn("attribution", d.conditions)
 
     def test_set_rights_requires_approval_for_allowed(self):
+        # TASK 003-A: entering allowed reuse via set_rights_status is rejected;
+        # a generic Approval is not an authorized scoped RightsGrant. Use
+        # apply_rights_review. (no-approval -> ApprovalRequiredError; with
+        # generic approval -> RightsTransitionError; nothing transitions.)
         reg = SourceRegistry([synth_source("A", rights=RIGHTS_UNKNOWN)])
         with self.assertRaises(ApprovalRequiredError):
             reg.set_rights_status("A", REUSE_ALLOWED)
-        reg.set_rights_status("A", REUSE_ALLOWED, approval=approval(action="set_rights", target="A"))
-        self.assertEqual(reg.get("A").license_or_rights_status, REUSE_ALLOWED)
+        with self.assertRaises(Exception):
+            reg.set_rights_status("A", REUSE_ALLOWED, approval=approval(action="set_rights", target="A"))
+        self.assertEqual(reg.get("A").license_or_rights_status, RIGHTS_UNKNOWN)
+        self.assertFalse(reg.check_rights("A", purpose="import", jurisdiction="SYNTHETIC_JURISDICTION", as_of=datetime(2026, 6, 1).date()).can_proceed)
 
 
 class TestEvidenceProvenance(unittest.TestCase):
@@ -342,6 +381,7 @@ class TestValidation(unittest.TestCase):
 class TestIngestionPipeline(unittest.TestCase):
     def setUp(self):
         self.reg = SourceRegistry([synth_source("S1", rights=REUSE_ALLOWED)])
+        grant_allowed(self.reg, "S1", jurisdiction="SYNTHETIC_JURISDICTION")
         self.svc = IngestionService(self.reg, require_explicit_approval=True)
         self.data = b"SYNTHETIC_NOT_REAL_EGYPTIAN_LAW article 1 placeholder text."
 

@@ -225,9 +225,19 @@ class AuthorizedRightsReviewTests(unittest.TestCase):
     def test_rights_decision_survives_reload_and_is_immutable(self) -> None:
         reg = prohibited_registry()
         updated = reg.apply_rights_review("A", review(), approval())
-        # `SourceDocument` immutable; reload into a fresh registry
-        reloaded = SourceRegistry([updated])
-        self.assertEqual(reloaded.check_rights("A", approval=approval(action="import", target_id="A", actor="x")).can_proceed, True)
+        # `SourceDocument` immutable; reload into a fresh registry. TASK 003-A:
+        # reload must NOT create implicit permission; restore the full snapshot
+        # (source + append-only reviews + scoped grants) and provide scope.
+        reloaded = SourceRegistry.from_snapshot(reg.snapshot())
+        self.assertEqual(reloaded.check_rights(
+            "A", purpose="import", jurisdiction="EG", as_of=date(2026, 6, 1),
+            approval=approval(action="import", target_id="A", actor="x"),
+        ).can_proceed, True)
+        # reloading ONLY the source (no grant) must NOT authorize
+        self.assertFalse(SourceRegistry([updated]).check_rights(
+            "A", purpose="import", jurisdiction="EG", as_of=date(2026, 6, 1),
+            approval=approval(action="import", target_id="A", actor="x"),
+        ).can_proceed)
         with self.assertRaises(Exception):
             updated.license_or_rights_status = REUSE_PROHIBITED  # type: ignore[misc]
         # `RightsStatus` round-trips verbatim
@@ -235,9 +245,6 @@ class AuthorizedRightsReviewTests(unittest.TestCase):
         # history retained in source registry (not lost)
         self.assertEqual(len(reg.rights_reviews("A")), 1)
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 class RightsMutationHardeningTests(unittest.TestCase):
     """F-A3-1/F-A3-2: no rights bypass via update / re-register / unregister."""
@@ -283,3 +290,6 @@ class RightsMutationHardeningTests(unittest.TestCase):
         reg = prohibited_registry()
         reg.register(source(REUSE_PROHIBITED), allow_duplicate=True)  # same rights
         self.assertEqual(reg.get("A").license_or_rights_status, REUSE_PROHIBITED)
+
+if __name__ == "__main__":
+    unittest.main()

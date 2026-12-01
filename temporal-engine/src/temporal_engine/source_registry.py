@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Mapping
 from enum import Enum
 from typing import Iterable, Iterator, Mapping, Sequence
@@ -210,8 +210,14 @@ def check_rights(
     jurisdiction: str | None = None,
     as_of: date | None = None,
     grants: tuple[RightsGrant, ...] = (),
+    reviews: tuple[RightsReview, ...] = (),
 ) -> RightsDecision:
     """Evaluate the rights gate for ``source``. Default-deny; no inference.
+
+    **Required security invariant (TASK 003-A):** a rights status alone NEVER
+    authorizes reuse. Every ``ALLOW`` / ``ALLOW_WITH_CONDITIONS`` is backed by
+    an explicit, valid, matching, authorized :class:`RightsGrant`. No valid
+    matching grant -> ``DENY``.
 
     ``approval`` (explicit :class:`~temporal_engine.security.Approval`) can
     satisfy ``OWNER_APPROVAL_REQUIRED`` and acknowledge conditions for
@@ -257,101 +263,61 @@ def check_rights(
             **base,
         )
 
+    # OWNER_APPROVAL_REQUIRED -> DENY until the required authorized review is
+    # completed; a generic Approval is NEVER a substitute for a RightsGrant.
     if status == OWNER_APPROVAL_REQUIRED:
-        if approval_satisfied:
-            return RightsDecision(
-                decision=RightsGateDecision.ALLOW,
-                reasons=("OWNER_APPROVAL_REQUIRED satisfied by explicit approval",),
-                conditions=conditions,
-                approval_required=True,
-                **base,
-            )
         return RightsDecision(
-            decision=RightsGateDecision.REQUIRE_APPROVAL,
-            reasons=("OWNER_APPROVAL_REQUIRED: explicit owner approval required",),
+            decision=RightsGateDecision.DENY,
+            reasons=("OWNER_APPROVAL_REQUIRED: authorized RightsReview + scoped RightsGrant required; generic approval insufficient",),
             conditions=conditions,
             approval_required=True,
             **base,
         )
 
-    if status == REUSE_ALLOWED_WITH_CONDITIONS:
-        scoped = _matching_grants(
-            source, grants, purpose=purpose, jurisdiction=jurisdiction,
-            as_of=as_of, current=current,
-        )
-        source_grants = tuple(g for g in grants if g.source_id == sid)
-        if source_grants and not scoped:
-            return RightsDecision(
-                decision=RightsGateDecision.DENY,
-                reasons=("REUSE_ALLOWED_WITH_CONDITIONS is scoped; no matching grant; conditions + scope must match",),
-                conditions=conditions, approval_required=False, **base,
-            )
-        unresolved = tuple(sorted({u for g in scoped for u in g.unresolved_limitations}))
-        extra = tuple(sorted({r for g in scoped for r in g.restrictions}))
-        if unresolved:
-            return RightsDecision(
-                decision=RightsGateDecision.DENY,
-                reasons=("unresolved limitations cannot authorize reuse",) + unresolved,
-                conditions=conditions + extra, approval_required=False, **base,
-            )
-        return RightsDecision(
-            decision=RightsGateDecision.ALLOW_WITH_CONDITIONS,
-            reasons=("REUSE_ALLOWED_WITH_CONDITIONS: conditions must be met",),
-            conditions=conditions + extra, approval_required=False, **base,
-        )
-
-    # REUSE_ALLOWED — fail-closed scope enforcement.
+    # ---- single authoritative gate --------------------------------------
+    # status here is REUSE_ALLOWED or REUSE_ALLOWED_WITH_CONDITIONS; the
+    # status alone NEVER authorizes. Require an explicit, valid, matching,
+    # authorized RightsGrant. Missing required scope info -> DENY.
     scoped = _matching_grants(
         source, grants, purpose=purpose, jurisdiction=jurisdiction,
-        as_of=as_of, current=current,
+        as_of=as_of, current=current, reviews=reviews,
     )
-    # If scoped grants exist for this source, require a matching grant.
-    source_grants = tuple(g for g in grants if g.source_id == sid)
-    if source_grants:
-        if not scoped:
-            return RightsDecision(
-                decision=RightsGateDecision.DENY,
-                reasons=(
-                    "REUSE_ALLOWED is scoped; no matching grant for "
-                    f"purpose={purpose!r} jurisdiction={jurisdiction!r} as_of={as_of!r}; "
-                    "missing scope information cannot produce unrestricted ALLOW",
-                ),
-                conditions=conditions,
-                approval_required=False,
-                **base,
-            )
-        # unresolved limitations / restrictions block; otherwise scoped ALLOW.
-        extra = tuple(sorted({r for g in scoped for r in g.restrictions}))
-        unresolved = tuple(sorted({u for g in scoped for u in g.unresolved_limitations}))
-        if unresolved:
-            return RightsDecision(
-                decision=RightsGateDecision.DENY,
-                reasons=("unresolved limitations cannot authorize reuse",) + unresolved,
-                conditions=conditions + extra,
-                approval_required=False,
-                **base,
-            )
-        if extra:
-            return RightsDecision(
-                decision=RightsGateDecision.ALLOW_WITH_CONDITIONS,
-                reasons=("REUSE_ALLOWED scoped grant; restrictions apply",),
-                conditions=conditions + extra,
-                approval_required=False,
-                **base,
-            )
+    if not scoped:
         return RightsDecision(
-            decision=RightsGateDecision.ALLOW,
-            reasons=("REUSE_ALLOWED scoped grant matches source+purpose+jurisdiction+period",),
+            decision=RightsGateDecision.DENY,
+            reasons=(
+                f"{status.value}: rights status alone never authorizes reuse; "
+                "no valid matching authorized RightsGrant for "
+                f"source={sid!r} purpose={purpose!r} jurisdiction={jurisdiction!r} as_of={as_of!r}; "
+                "missing/expired/future/revoked/out-of-scope/unprovenanced scope cannot produce ALLOW",
+            ),
             conditions=conditions,
             approval_required=False,
             **base,
         )
-    # No scoped grant recorded for this source: source-level REUSE_ALLOWED
-    # (not created via apply_rights_review); allow, but still require explicit
-    # purpose context and never override a blocking restriction.
+    # unresolved limitations cannot authorize reuse.
+    unresolved = tuple(sorted({u for g in scoped for u in g.unresolved_limitations}))
+    extra = tuple(sorted({r for g in scoped for r in g.restrictions}))
+    if unresolved:
+        return RightsDecision(
+            decision=RightsGateDecision.DENY,
+            reasons=("unresolved limitations cannot authorize reuse",) + unresolved,
+            conditions=conditions + extra,
+            approval_required=False,
+            **base,
+        )
+    # restrictive conditions / restrictions -> ALLOW_WITH_CONDITIONS (conservative).
+    if status == REUSE_ALLOWED_WITH_CONDITIONS or extra:
+        return RightsDecision(
+            decision=RightsGateDecision.ALLOW_WITH_CONDITIONS,
+            reasons=("valid matching authorized RightsGrant; conditions + restrictions must be met",),
+            conditions=conditions + extra,
+            approval_required=False,
+            **base,
+        )
     return RightsDecision(
         decision=RightsGateDecision.ALLOW,
-        reasons=("REUSE_ALLOWED",),
+        reasons=("REUSE_ALLOWED backed by valid matching authorized RightsGrant (source+purpose+jurisdiction+period+active+unrevoked+provenanced)",),
         conditions=conditions,
         approval_required=False,
         **base,
@@ -373,17 +339,88 @@ def _interval_from_dict(d) -> LegalInterval:
     def _ld(x):
         x = x or {}
         v = x.get("value")
-        val = date.fromisoformat(v) if isinstance(v, str) else None
-        knowledge = DateKnowledge(x.get("knowledge", "UNKNOWN"))
+        if isinstance(v, str):
+            val = date.fromisoformat(v)
+        elif isinstance(v, date):
+            val = v
+        else:
+            val = None
+        knowledge_raw = x.get("knowledge", "UNKNOWN")
+        knowledge = knowledge_raw if isinstance(knowledge_raw, DateKnowledge) else DateKnowledge(knowledge_raw)
         if knowledge == DateKnowledge.KNOWN and val is None:
             knowledge = DateKnowledge.UNKNOWN
+        precision_raw = x.get("precision", "UNKNOWN")
+        precision = precision_raw if isinstance(precision_raw, DatePrecision) else DatePrecision(precision_raw)
         return LegalDate(
             value=val,
-            precision=DatePrecision(x.get("precision", "UNKNOWN")),
+            precision=precision,
             knowledge=knowledge,
             uncertainty=x.get("uncertainty"), original_text=x.get("original_text"))
     return LegalInterval(start=_ld(d.get("start")), end=_ld(d.get("end")),
                          start_inclusive=d.get("start_inclusive", True), end_inclusive=d.get("end_inclusive", False))
+
+
+def _grant_time(g: RightsGrant) -> datetime:
+    t = getattr(g, "granted_at", None) or datetime.min.replace(tzinfo=timezone.utc)
+    try:
+        return ensure_utc(t)
+    except Exception:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _grant_identity(g: RightsGrant) -> tuple:
+    return (g.source_id, g.permitted_use, g.jurisdiction)
+
+
+def _grant_revocation_time(g: RightsGrant) -> datetime:
+    base = _grant_time(g)
+    if g.revocation_recorded_at is not None:
+        try:
+            return max(base, ensure_utc(g.revocation_recorded_at))
+        except Exception:
+            return base
+    return base
+
+
+def _review_backs(g: RightsGrant, reviews: tuple[RightsReview, ...], current: datetime) -> bool:
+    """RightsReview provenance: grant must reference an authorized matching review.
+
+    Fail closed on any mismatch. Requires full scope match (source, purpose,
+    jurisdiction, legal interval, restrictions, unresolved, reviewer identity/
+    authority/role, approval reference, evidence); review not in the future.
+    """
+    try:
+        g_period = g.applicable_period
+    except Exception:
+        g_period = None
+    for r in reviews:
+        try:
+            r_period = _parse_period(r.applicable_period)
+        except Exception:
+            r_period = None
+        try:
+            reviewed_at = ensure_utc(r.reviewed_at)
+        except Exception:
+            continue
+        if (
+            r.review_id == g.review_id
+            and r.source_id == g.source_id
+            and r.proposed_status == g.proposed_status
+            and r.reviewer_id == g.reviewer_id
+            and r.reviewer_authority == g.reviewer_authority
+            and r.reviewer_role == g.reviewer_role
+            and r.approval_id == g.approval_id
+            and r.permitted_use == g.permitted_use
+            and r.jurisdiction == g.jurisdiction
+            and tuple(r.restrictions) == tuple(g.restrictions)
+            and tuple(r.unresolved_limitations) == tuple(g.unresolved_limitations)
+            and tuple(r.evidence_ids) == tuple(g.evidence_ids)
+            and tuple(r.evidence_integrity) == tuple(g.evidence_integrity)
+            and r_period == g_period
+            and reviewed_at <= current
+        ):
+            return True
+    return False
 
 
 def _matching_grants(
@@ -394,30 +431,47 @@ def _matching_grants(
     jurisdiction: str | None,
     as_of: date | None,
     current: datetime,
+    reviews: tuple[RightsReview, ...] = (),
 ) -> tuple[RightsGrant, ...]:
-    """Grants matching source + purpose + jurisdiction + temporal context.
+    """Valid matching authorized grants. **Fail closed**; no implicit permission.
 
-    Missing context (jurisdiction/as_of/purpose) cannot produce a match for
-    a scoped grant.  A source-level REUSE_ALLOWED without a recorded grant
-    is handled separately.
+    Validates: source identity; authorized purpose (no wildcard); jurisdiction;
+    legal interval (``applicable_period`` contains ``as_of``); grant active
+    period (``active_period`` contains evaluation time ``current``); revocation
+    status; evaluation-time validity; required evidence; reviewer authority;
+    ``RightsReview`` provenance; conditions/restrictions (unresolved block).
+    Missing required scope -> no match. An older broad grant never overrides a
+    newer revocation or narrower restriction (recency + revocation + conservative
+    union of restrictions).  ``reviews`` (if provided) cross-checks provenance.
     """
     sid = source.source_id
-    out = []
-    for g in grants:
+    try:
+        source_status = _coerce_rights(source.license_or_rights_status)
+    except Exception:
+        source_status = None
+    # recency order (stable by insertion index for ties)
+    ordered = sorted(enumerate(grants), key=lambda p: (_grant_time(p[1]), p[0]))
+    revocations = [(_grant_revocation_time(g), _grant_identity(g)) for _, g in ordered if g.source_id == sid and g.revoked]
+    out: list[RightsGrant] = []
+    for _, g in ordered:
         if g.source_id != sid:
+            continue
+        if g.revoked:
             continue
         if g.proposed_status not in (REUSE_ALLOWED, REUSE_ALLOWED_WITH_CONDITIONS):
             continue
-        # purpose/permitted-use match (no wildcard; explicit)
+        # grant's proposed status must match the source's actual allowed status
+        if source_status is not None and g.proposed_status != source_status:
+            continue
+        # authorized purpose (no wildcard; explicit; missing purpose -> no match)
         if not purpose or not g.permitted_use or purpose != g.permitted_use:
             continue
-        # commercial/redistribution not implicitly permitted
         if purpose in ("commercial", "redistribution", "redistribute") and purpose != g.permitted_use:
             continue
-        # jurisdiction must match; missing jurisdiction cannot match a scoped grant
+        # jurisdiction must match; missing jurisdiction cannot match
         if not g.jurisdiction or not jurisdiction or jurisdiction != g.jurisdiction:
             continue
-        # temporal context: missing as_of cannot match; interval must contain
+        # legal interval: missing as_of cannot match; interval must contain; unknown->None->deny
         if as_of is None:
             continue
         try:
@@ -425,6 +479,34 @@ def _matching_grants(
         except Exception:
             inside = None
         if inside is not True:
+            continue
+        # grant active period at evaluation time `current`; missing/invalid -> deny
+        if g.active_period is None:
+            continue
+        try:
+            active = g.active_period.contains(current.date())
+        except Exception:
+            active = None
+        if active is not True:
+            continue
+        # evaluation-time validity: a grant not yet in force cannot authorize
+        t = _grant_time(g)
+        if t > current:
+            continue
+        # revocation status + newer revocation of same identity (revocation time
+        # = max(granted_at, revocation_recorded_at)); older broad cannot override
+        if g.revoked:
+            continue
+        ident = _grant_identity(g)
+        if any(rt >= t and ident2 == ident for rt, ident2 in revocations):
+            continue
+        # required provenance fields (missing scope -> fail closed)
+        if not g.review_id or not g.approval_id or not g.reviewer_id or not g.reviewer_authority or not g.reviewer_role:
+            continue
+        if not g.evidence_ids or not g.evidence_integrity:
+            continue
+        # RightsReview provenance cross-check (always; missing review -> deny)
+        if not _review_backs(g, reviews, current):
             continue
         out.append(g)
     return tuple(out)
@@ -446,19 +528,34 @@ class RightsGate:
         self.purpose = purpose
 
     def check(self, source: SourceDocument, *, approval: Approval | None = None, purpose: str | None = None,
-              now: datetime | None = None) -> RightsDecision:
-        return check_rights(source, purpose=purpose or self.purpose, approval=approval, now=now)
+              now: datetime | None = None, jurisdiction: str | None = None, as_of: date | None = None) -> RightsDecision:
+        grants: tuple[RightsGrant, ...] = ()
+        reviews: tuple[RightsReview, ...] = ()
+        if self.registry is not None:
+            grants = tuple(self.registry._rights_grants.get(source.source_id, ()))
+            reviews = tuple(self.registry._rights_reviews.get(source.source_id, ()))
+        return check_rights(
+            source, purpose=purpose or self.purpose, approval=approval, now=now,
+            jurisdiction=jurisdiction, as_of=as_of, grants=grants, reviews=reviews,
+        )
 
     def check_source_id(self, source_id: str, *, approval: Approval | None = None, purpose: str | None = None,
-                        now: datetime | None = None) -> RightsDecision:
+                        now: datetime | None = None, jurisdiction: str | None = None, as_of: date | None = None) -> RightsDecision:
         if self.registry is None:
             raise SourceRegistryError("RightsGate has no registry")
-        return self.check(self.registry.get(source_id), approval=approval, purpose=purpose, now=now)
+        return self.check(
+            self.registry.get(source_id), approval=approval, purpose=purpose, now=now,
+            jurisdiction=jurisdiction, as_of=as_of,
+        )
 
 
 # --------------------------------------------------------------------------
 # Errors
 # --------------------------------------------------------------------------
+# private sentinel: only apply_rights_review may pass authorized-review
+_AUTHORIZED_REVIEW = object()
+
+
 class SourceRegistryError(Exception):
     """Base error for source registry operations."""
 
@@ -573,7 +670,12 @@ class SourceRegistry:
                     raise SourceRegistryError(
                         "cannot change commercial_use_status via register(allow_duplicate)"
                     )
+            is_new = source.source_id not in self._sources
             self._sources[source.source_id] = source
+            if is_new:
+                # no orphan grant/review can carry over to a freshly registered id
+                self._rights_grants.pop(source.source_id, None)
+                self._rights_reviews.pop(source.source_id, None)
             return source
 
     add = register
@@ -658,21 +760,24 @@ class SourceRegistry:
             self._sources[source_id] = new
             return new
 
-    def _set_rights(self, source_id: str, new: RightsStatus, *, _authorized_review: bool = False) -> SourceDocument:
+    def _set_rights(self, source_id: str, new: RightsStatus, *, _authorized_review: object = False) -> SourceDocument:
         """Internal rights setter; only called after full policy checks.
 
         F1/F2 defense-in-depth: re-check `can_transition_rights` and the
         `REUSE_PROHIBITED` hard line on a freshly-read, locked `current`;
-        held under `self._lock`.  The `REUSE_PROHIBITED` hard line can only
-        be crossed when `_authorized_review=True`, which is passed solely by
+        held under `self._lock`.  TASK 003-A: `_authorized_review` requires a
+        **private sentinel** (`_AUTHORIZED_REVIEW`), passed solely by
         `apply_rights_review` AFTER it has verified an authorized,
-        evidence-backed, scoped `RightsReview`.
+        evidence-backed, scoped `RightsReview`. A truthy value like `True`
+        does NOT authorize; the invariant is enforced at `check_rights`
+        regardless (a status alone never authorizes; no grant -> DENY).
         """
         new = _coerce_rights(new)
+        authorized_review = _authorized_review is _AUTHORIZED_REVIEW
         with self._lock:
             current = self.get(source_id)
             cur = _coerce_rights(current.license_or_rights_status)
-            if not _authorized_review:
+            if not authorized_review:
                 # F1: cannot clear prohibition here; only apply_rights_review
                 # (authorized scoped RightsReview) may, and it appends history.
                 if cur == REUSE_PROHIBITED and new != REUSE_PROHIBITED:
@@ -681,6 +786,12 @@ class SourceRegistry:
                     )
                 if not can_transition_rights(cur, new):
                     raise RightsTransitionError(f"invalid rights transition {cur.value} -> {new.value}")
+                # defense-in-depth: entering allowed reuse requires authorized review
+                if new in RIGHTS_ALLOWING_REUSE:
+                    raise RightsTransitionError(
+                        "entering allowed reuse requires an authorized scoped RightsReview; "
+                        "use apply_rights_review (a status alone never authorizes; no grant -> DENY)"
+                    )
             updated = replace(current, license_or_rights_status=new)
             _validate_source(updated)
             self._sources[source_id] = updated
@@ -720,13 +831,29 @@ class SourceRegistry:
 
         entering_allowed = new in RIGHTS_ALLOWING_REUSE and cur not in RIGHTS_ALLOWING_REUSE
         if entering_allowed:
+            # TASK 003-A: generic Approval is NEVER a substitute for an
+            # authorized scoped RightsGrant. Entering allowed reuse is rejected
+            # here; use apply_rights_review (authorized RightsReview).
             if approval is None:
                 raise ApprovalRequiredError(
-                    f"explicit approval required to set rights {cur.value} -> {new.value} for {source_id!r}"
+                    f"explicit authorized RightsReview required to set rights {cur.value} -> {new.value} for {source_id!r}"
                 )
-            _require_any_action(approval, source_id, now)
+            raise RightsTransitionError(
+                "entering allowed reuse requires an authorized scoped RightsReview; "
+                "generic Approval is not a RightsGrant; use apply_rights_review"
+            )
 
+        # any move OUT of allowed reuse revokes active grants (append-only:
+        # revoked copies retained; history not deleted; no implicit permission)
+        if new not in RIGHTS_ALLOWING_REUSE:
+            self._revoke_grants(source_id, utc_now())
         return self._set_rights(source_id, new)
+
+    def _revoke_grants(self, source_id: str, revoked_at: datetime) -> None:
+        existing = self._rights_grants.get(source_id, [])
+        for i, g in enumerate(existing):
+            if not g.revoked:
+                existing[i] = replace(g, revoked=True, revocation_recorded_at=revoked_at)
 
     def apply_rights_review(self, source_id: str, review: RightsReview, approval: Approval) -> SourceDocument:
         """Apply an authorized, evidence-backed :class:`RightsReview`.
@@ -788,7 +915,15 @@ class SourceRegistry:
                     # restrictions allowed, but must be recorded; not blanket
                     pass
             new = _coerce_rights(review.proposed_status)
-            updated = self._set_rights(source_id, new, _authorized_review=True)
+            # append-only: revoke superseded active grants for this source
+            # (older broad can never override a newer revocation / narrower);
+            # nothing is deleted; revoked copies + review history are retained.
+            revoked_at = utc_now()
+            existing = self._rights_grants.setdefault(source_id, [])
+            for i, g in enumerate(existing):
+                if not g.revoked:
+                    existing[i] = replace(g, revoked=True, revocation_recorded_at=revoked_at)
+            updated = self._set_rights(source_id, new, _authorized_review=_AUTHORIZED_REVIEW)
             self._rights_reviews.setdefault(source_id, []).append(review)
             # CRITICAL scope: record an explicit scoped grant; NOT global allow.
             if new in (REUSE_ALLOWED, REUSE_ALLOWED_WITH_CONDITIONS):
@@ -808,6 +943,12 @@ class SourceRegistry:
                         reviewer_authority=review.reviewer_authority,
                         reviewer_role=review.reviewer_role,
                         approval_id=review.approval_id,
+                        active_period=LegalInterval(
+                            start=LegalDate.known(review.reviewed_at.date()),
+                            end=LegalDate.not_applicable(),
+                        ),
+                        revoked=False,
+                        granted_at=utc_now(),
                     )
                 )
             return updated
@@ -839,8 +980,15 @@ class SourceRegistry:
             src = _source_from_dict(sd)
             _validate_source(src)  # F15: re-validate restored source
             reg._sources[src.source_id] = src
-        reg._rights_reviews = {k: [_review_from_dict(r) for r in v] for k, v in snap.get("rights_reviews", {}).items()}
-        reg._rights_grants = {k: [RightsGrant.from_dict(g) for g in v] for k, v in snap.get("rights_grants", {}).items()}
+        known = set(reg._sources)
+        reg._rights_reviews = {
+            k: [_review_from_dict(r) for r in v]
+            for k, v in snap.get("rights_reviews", {}).items() if k in known
+        }
+        reg._rights_grants = {
+            k: [RightsGrant.from_dict(g) for g in v]
+            for k, v in snap.get("rights_grants", {}).items() if k in known
+        }
         return reg
 
     # -- rights gate ------------------------------------------------------
@@ -853,6 +1001,7 @@ class SourceRegistry:
             jurisdiction=kwargs.pop("jurisdiction", None),
             as_of=kwargs.pop("as_of", None),
             grants=tuple(self._rights_grants.get(source_id, ())),
+            reviews=tuple(self._rights_reviews.get(source_id, ())),
         )
 
     def rights_gate(self, source_id: str, **kwargs) -> RightsDecision:
@@ -883,6 +1032,12 @@ class RightsGrant:
     reviewer_authority: str = ""
     reviewer_role: str = ""
     approval_id: str = ""
+    # grant active period (when the grant itself is valid); evaluation-time validity
+    active_period: LegalInterval | None = None
+    # revocation status; a revoked grant never authorizes; newer revocation wins
+    revoked: bool = False
+    revocation_recorded_at: datetime | None = None
+    granted_at: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
         if not isinstance(self.applicable_period, LegalInterval):
@@ -890,6 +1045,12 @@ class RightsGrant:
         # F8: proposed_status typed; invalid rejected.
         if not isinstance(self.proposed_status, RightsStatus):
             object.__setattr__(self, "proposed_status", RightsStatus(self.proposed_status))
+        # active_period typed; missing -> None -> fail closed in matching
+        if self.active_period is not None and not isinstance(self.active_period, LegalInterval):
+            object.__setattr__(self, "active_period", _parse_period(self.active_period))
+        object.__setattr__(self, "granted_at", ensure_utc(self.granted_at))
+        if self.revocation_recorded_at is not None:
+            object.__setattr__(self, "revocation_recorded_at", ensure_utc(self.revocation_recorded_at))
 
     def to_dict(self) -> dict:
         return {
@@ -903,10 +1064,20 @@ class RightsGrant:
             "evidence_integrity": list(self.evidence_integrity),
             "reviewer_id": self.reviewer_id, "reviewer_authority": self.reviewer_authority,
             "reviewer_role": self.reviewer_role, "approval_id": self.approval_id,
+            "active_period": _interval_to_dict(self.active_period) if self.active_period is not None else None,
+            "revoked": self.revoked,
+            "revocation_recorded_at": self.revocation_recorded_at.isoformat() if self.revocation_recorded_at else None,
+            "granted_at": self.granted_at.isoformat(),
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "RightsGrant":
+        ap = d.get("active_period")
+        active_period = _interval_from_dict(ap) if ap is not None else None
+        gra = d.get("granted_at")
+        granted_at = ensure_utc(datetime.fromisoformat(gra)) if isinstance(gra, str) and gra else utc_now()
+        rra = d.get("revocation_recorded_at")
+        revocation_recorded_at = ensure_utc(datetime.fromisoformat(rra)) if isinstance(rra, str) and rra else None
         return cls(
             source_id=d["source_id"], review_id=d["review_id"],
             permitted_use=d.get("permitted_use", ""), jurisdiction=d.get("jurisdiction", ""),
@@ -918,6 +1089,10 @@ class RightsGrant:
             evidence_integrity=tuple(d.get("evidence_integrity", ())),
             reviewer_id=d.get("reviewer_id", ""), reviewer_authority=d.get("reviewer_authority", ""),
             reviewer_role=d.get("reviewer_role", ""), approval_id=d.get("approval_id", ""),
+            active_period=active_period,
+            revoked=bool(d.get("revoked", False)),
+            revocation_recorded_at=revocation_recorded_at,
+            granted_at=granted_at,
         )
 
 
