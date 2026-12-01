@@ -175,3 +175,29 @@ No unresolved Critical/High; all safe engineering done; retention + OD-LEGAL
 consistent; limitations non-blocking + documented; owner-only/external
 gates honest; **not** production/real-data; **not** auto-merged. →
 `READY_WITH_DOCUMENTED_NONBLOCKING_LIMITATIONS`.
+
+---
+
+## ADDENDUM (2026-12-02) — TASK 003-A CRITICAL rights-authorization remediation (Workstream A)
+
+**Re-verification:** known issue NOT considered closed; re-inspected exact current `source_registry.py`. Confirmed present before fixing: (1) `check_rights` no-grant `REUSE_ALLOWED`→`ALLOW`; (2) `REUSE_ALLOWED_WITH_CONDITIONS` no source_grants→`ALLOW_WITH_CONDITIONS`; (3) `set_rights_status` entering allowed generic `Approval`→`_set_rights`, no `RightsGrant`; (4) `register`/`_coerce_rights` allowed w/o grant; (5) `OWNER_APPROVAL_REQUIRED`+approval→`ALLOW`; (6) legacy/snapshot no-grant→`ALLOW`; (7) `_set_rights(_authorized_review=True)`; (8) `_matching_grants` incomplete; plus `commit_import` trust `would_quarantine`/`approval_target`/`sha256`. **NOT closed before fix.**
+
+**Remediation commit:** `4bbddf38d48219ae37004b2e09f6adedf261f0c5` (local; not pushed; no merge; `git diff --check` rc=0). 
+
+**Core invariant implemented:** rights status alone NEVER authorizes; every `ALLOW`/`ALLOW_WITH_CONDITIONS` backed by valid matching authorized `RightsGrant`; no grant→`DENY`; all listed cases; `_matching_grants` full validation + `_review_backs`; `_set_rights` sentinel; `set_rights_status` reject allowed + `apply_rights_review`; revocation; append-only; `register`/`update`/`unregister`; `snapshot`/`from_snapshot`; `preview_import`/`commit_import`; `commit_import` trust hardening; one authoritative `check_rights`. 
+
+**Tests:** `python3 -m compileall -q src tests` rc=0; `PYTHONPATH=src python3 -m unittest discover -s tests` (temporal-engine) **Ran 348 OK**; `python tests/test_rights_review.py` 28 OK; `git diff --check` rc=0. Required regression tests added; existing not weakened; old-bug-encoding tests corrected + grant provided. 
+
+**CI:** original `temporal-engine`+`checks` success @ `7945fa9a997...`; **no CI on new local commit; not pushed; no claim CI on `4bbddf38...`.** 
+
+**Independent reviewers (read-only, no modify):** Reviewer A temporal `TASK_003_A/INDEPENDENT_REVIEWER_A_REPORT.md` + `reports/temporal_model_review/TEMPORAL_MODEL_INDEPENDENT_REVIEW.md` (has temporal CRITICAL C1/C2 + HIGH, pre-existing, Workstream F; not introduced here; temporal gate `NOT_READY_BLOCKED`). Reviewer B `TASK_003_A/INDEPENDENT_REVIEWER_B_REPORT.md` (H1-H4/L1/M1 verified; separate HIGH `commit_import would_quarantine`; **fixed**; no Critical; no High vs rights invariant; residuals; then re-verified; separate ingestion H-1 fix applied + tested 348 OK). 
+
+**Docs:** `TASK_003_A/AUTHORIZATION_ENTRYPOINT_INVENTORY.md`, `TASK_003_A/SECURITY_INVARIANTS.md`, `TASK_003_A/REMEDIATION_REPORT.md`. Architecture/OpenAPI not changed (rights gate internal; no API rights routes; `openapi.json` unaffected; API default-deny retained). 
+
+### Workstream-A gate decision
+`READY_WITH_DOCUMENTED_NONBLOCKING_LIMITATIONS` is allowed ONLY if every authorization route fails closed + no Critical/High. Rights invariant + independent review + tests + no Critical/High vs **Workstream-A rights invariant**... **HOWEVER** independent Reviewer A reports **temporal CRITICAL/HIGH** (C1/C2 etc.) and no CI on new commit + no real-data/legal/production gate; and Reviewer B residuals. 
+
+**Overall project / TASK 003-A merge readiness: `NOT_READY_BLOCKED`.** **Workstream-A-specific (rights authorization) technical invariant: no Critical/High; `READY_WITH_DOCUMENTED_NONBLOCKING_LIMITATIONS`-class for auth only is NOT raised to full because overall `NOT_READY_BLOCKED`; PR #2 remains open unmerged; owner-reserved gates.** No production, no real data, no legal correctness, no auto-merge. **Do not hide defects.** 
+
+### Non-negotiables preserved
+No merge PR#1/PR#2; no auto-merge; no push `main`; no upstream; no force-push; no history rewrite; no amend; no delete; no production; no real Egyptian data; no real ingestion; no rights/auth bypass; no scraping violating terms; no paywall/auth bypass; no confidential/privileged; no external AI; no synthetic→real; no legal conflict w/o authorized reviewer; no final legal interpretation. 
