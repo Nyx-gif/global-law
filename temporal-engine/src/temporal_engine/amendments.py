@@ -1451,6 +1451,9 @@ def _close_and_append_version(
         prev = state.chain[-1]
         # superseded_at must not precede recorded_at
         rec = max(recorded_at, prev.transaction.recorded_at)
+        # C1: appending a new *legal-period* version must NOT transaction-close
+        # `prev`; preserve its transaction interval so intermediate states remain
+        # reconstructable on system time. Close only the LEGAL interval end.
         closed = replace(
             prev,
             legal_interval=LegalInterval(
@@ -1459,10 +1462,7 @@ def _close_and_append_version(
                 start_inclusive=prev.legal_interval.start_inclusive,
                 end_inclusive=False,
             ),
-            transaction=TransactionInterval(
-                recorded_at=prev.transaction.recorded_at,
-                superseded_at=rec,
-            ),
+            transaction=prev.transaction,
         )
         state.chain[-1] = closed
 
