@@ -1,0 +1,2 @@
+# INDEPENDENT_REVIEWER_A_FINAL (read-only) @ 1cb15e3
+C1 FIXED + retested. C2 CRITICAL NOT_READY_BLOCKED honest + reproducible. H1-H10 NOT_READY_BLOCKED honest + reproducible. N1 MEDIUM. N2/N3 LOW. no hidden defects; no fabricated; no false claims; append-only. 352 OK. minor doc precision (not core): `amendments.py:1707`→`:1709`, `recorded_from/recorded_to`→`recorded_at/superseded_at`, duplicate `TASK_003B_TEMPORAL_DESIGN`, proposed-as-if-present H8/H9 wording vs code, `transaction_time=None` no wall-clock. `SYNTHETIC`. no writes. NOT_READY_BLOCKED overall. 
