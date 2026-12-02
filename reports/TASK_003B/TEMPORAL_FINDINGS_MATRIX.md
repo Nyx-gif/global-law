@@ -1,0 +1,22 @@
+# TEMPORAL_FINDINGS_MATRIX.md
+
+| ID | Finding | Reproduction Test | Root Cause | Fix | Regression Test | Reviewer Status |
+|---|---|---|---|---|---|---|
+| C1 | transaction-time intermediate lost | `test_task003b_temporal_integrity` | `_close_and_append_version superseded_at=rec` | no transaction-close prev; appended `superseded_at=None` | `test_task003b_temporal_integrity` (3) | Reviewer A VERIFIED; retested after C2 attempt |
+| C2 | retroactive corrections rewrite history | `C2_REPRODUCTION`; `test_...correction...` | `apply_corrections` before ordering unfiltered; `_merge_correction` rewrite; `CORRECT...` no version; `correction_of_version_id` not passed; no op `recorded_at` | design `docs/design/TASK_003B_TEMPORAL_DESIGN.md`; **not implemented** | required `test_correction_published_later_preserves_prior_transaction_view`,`test_replay_emits_version_level_correction` | **NOT_READY_BLOCKED**; Reviewer A still-open |
+| H1 | deferred commencement not honored | synthetic `DELAY_COMMENCEMENT` repro | `_COMMENCEMENT_TYPES` uses `effective` not `new_effective_date` | **not implemented** | `test_delayed_commencement_text_not_in_force_until_new_effective_date` | NOT_READY_BLOCKED |
+| H2 | retroactive ordering inversion→UNRESOLVED | synthetic `RETROACTIVE_EFFECT`+other op | order `effective_date` not `new_effective_date`; close tip not version@retro; inverted→UNRESOLVED | **not implemented** | `test_retroactive_effect_with_other_amendments` | NOT_READY_BLOCKED |
+| H3 | inverted legal `ValueError` crash | `REPLACE_TEXT` effective<base start | no `try/except` around `_close_and_append_version`; `LegalInterval.__post_init__` | **not implemented** | `test_replace_text_effective_before_base_start_no_crash_unresolved` | NOT_READY_BLOCKED |
+| H4 | `DatePrecision` ignored | YEAR/MONTH repro | `contains`/`_ordering_key`/`operation_sort_key` ignore `precision`; `is_known` | **not implemented** | `test_year_precision_not_exact`,`test_month_precision`,`test_roundtrip` | NOT_READY_BLOCKED |
+| H5 | `version_id` STRING tiebreak | `p1@a10` vs `p1@a2` | `_version_transaction_key` `(recorded_at,version_id)`; `matches[-1]`; uniform `recorded_at` | **not implemented** | `test_version_tiebreak_not_string_version_id` | NOT_READY_BLOCKED (C1 exposes; N1 related) |
+| H6 | conflicting not detected | diff eff/content same/diff target | `detect_conflicts` slot-only; `version_at`; `DateKnowledge` | **not implemented** | `test_conflicting_effective_dates_conflict` | NOT_READY_BLOCKED |
+| H7 | partial repeal no reduce | `REPEAL_PROVISION partial` | no text reduce; UNRESOLVED; `affected_text_reference` not applied; no partial flag | **not implemented** | `test_partial_repeal_*` | NOT_READY_BLOCKED |
+| H8 | `APPLIED` no-op | instrument-target non-repeal; `CORRECT...` | `if st is None: APPLIED`; `CORRECT...` `APPLIED` no version; `apply_operation` | **not implemented** | `test_applied_requires_mutation`,`test_*_no_phantom_applied` | NOT_READY_BLOCKED |
+| H9 | input status ignored | `execution_status=INVALID...` | `_apply_operation` re-derives; `storage` roundtrip not honored | **not implemented** | `test_input_invalid_status_not_applied`,`test_input_conflict_status_respected` | NOT_READY_BLOCKED |
+| H10 | missing `correction_of_version_id` | `CORRECT...` replay | `_close_and_append_version` param never passed; `CORRECT...` no version | **not implemented** | `test_replay_correction_emits_correction_of_version_id` | NOT_READY_BLOCKED (C2) |
+| N1 | `version_at` SYSTEM-axis legal-None `CONFLICTING_SOURCES` | patched replay 3 versions `legal_date=None` SYSTEM | `per_target` raw + `len(intervals)>1`; C1 `superseded_at=None`; `version_at` unchanged | **not implemented** | `test_version_at_transaction_time_no_legal_not_conflicting` | **NOT_READY_BLOCKED**; MEDIUM |
+| H3 | inverted interval | (also) H3 | see H3 | **not implemented** | see H3 | NOT_READY_BLOCKED |
+| N2 | `transaction=prev.transaction` preserves `prev.superseded_at` | standalone `apply_operation` pre-superseded | `amendments.py:1465` | none required C1; document | `test_pre_superseded` | LOW/INFO |
+| N3 | shared `recorded_at` + string tiebreak exposure | C1 appended same `recorded_at` | `rec=max...`; `_version_transaction_key` | see H5/N1 | see H5/N1 | LOW |
+
+**لا إخفاء. NOT_READY_BLOCKED overall.** C1 مُعاد اختباره بعد C2 design + full regression (352 OK). `SYNTHETIC_NOT_REAL_EGYPTIAN_LAW`. no legal interpretation. 
