@@ -333,6 +333,76 @@ class C2CorrectionHistory(unittest.TestCase):
         self.assertEqual(app.status.value, "APPLIED")
         self.assertEqual(app.resulting_version_id, "p1@a1")
 
+    def test_predecessor_overlay_uses_latest_known_predecessor_text(self) -> None:
+        ops = [
+            op("a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original"),
+            op("a2", date(2022, 1, 1), "v2", recorded_at=T1, old_text="v1"),
+            op(
+                "c1", date(2021, 1, 1), "v1-fixed",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T3, corrects_operation_id="a1", old_text="original",
+            ),
+            op(
+                "c2", date(2022, 1, 1), "v2",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T4, corrects_operation_id="a2", old_text="v1",
+                new_effective_date=date(2022, 6, 1),
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T4)
+        extended = provision_at(result.versions, "p1", date(2022, 3, 1), transaction_time=T4)
+        self.assertEqual(extended.version.original_text, SYNTHETIC + " v1-fixed")
+        self.assertEqual(extended.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_transitive_downstream_is_flagged(self) -> None:
+        ops = [
+            op("a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original"),
+            op("a2", date(2022, 1, 1), "v2", recorded_at=T1, old_text="v1"),
+            op("a3", date(2023, 1, 1), "v3", recorded_at=T1, old_text="v2"),
+            op(
+                "c1", date(2021, 1, 1), "v1-fixed",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T3, corrects_operation_id="a1", old_text="original",
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T3)
+        downstream = provision_at(result.versions, "p1", date(2023, 6, 1), transaction_time=T3)
+        self.assertEqual(downstream.version.original_text, SYNTHETIC + " v3")
+        self.assertEqual(downstream.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+
+    def test_rejected_correction_metadata_matches_application(self) -> None:
+        ops = [
+            op("a1", date(2021, 1, 1), "v1", recorded_at=T3, old_text="original"),
+            op(
+                "c1", date(2021, 1, 1), "v1-corrected",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T1, corrects_operation_id="a1", old_text="original",
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T3)
+        correction = next(c for c in result.corrections if c.correction_operation_id == "c1")
+        self.assertEqual(correction.status.value, "UNRESOLVED")
+
+    def test_correction_cycle_emits_conflict_applications(self) -> None:
+        ops = [
+            op("a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original"),
+            op(
+                "c1", date(2021, 1, 1), "x1",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T3, corrects_operation_id="c2", old_text="original",
+            ),
+            op(
+                "c2", date(2021, 1, 1), "x2",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T3, corrects_operation_id="c1", old_text="original",
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T3)
+        statuses = {a.operation_id: a.status.value for a in result.applications if a.operation_id in {"c1", "c2"}}
+        self.assertEqual(statuses, {"c1": "CONFLICT", "c2": "CONFLICT"})
+        self.assertNotIn("p1@c1", {v.version_id for v in result.versions})
+        self.assertNotIn("p1@c2", {v.version_id for v in result.versions})
+
     def test_replay_is_deterministic(self) -> None:
         kwargs = dict(base_versions=[base()], provisions=prov(), recorded_at=T3)
         r1 = replay_amendments(operations=correction_ops(), **kwargs)

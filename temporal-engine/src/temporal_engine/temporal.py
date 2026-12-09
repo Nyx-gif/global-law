@@ -859,12 +859,25 @@ def version_at(
     # known correction supersedes is not fully reconstructable from the
     # corrected predecessor, even though the downstream version itself is the
     # latest legal candidate.
-    if uncertainty == UncertaintyStatus.EXACT and corrected_excluded and getattr(winner, "correction_of_version_id", None) is None:
-        for _excluded_id in corrected_excluded:
-            _excluded = _pre_correction_by_id.get(_excluded_id)
-            if _excluded is not None and _excluded.legal_interval.end == winner.legal_interval.start:
+    if uncertainty == UncertaintyStatus.EXACT and corrected_excluded:
+        _same_target_versions = [
+            v for v in _pre_correction_by_id.values()
+            if _version_target_id(v) == _version_target_id(winner)
+        ]
+        _current_start = winner.legal_interval.start
+        _seen_starts: set[LegalDate] = set()
+        while _current_start not in _seen_starts:
+            _seen_starts.add(_current_start)
+            _predecessors = [
+                v for v in _same_target_versions
+                if v.legal_interval.end == _current_start
+            ]
+            if not _predecessors:
+                break
+            if any(v.version_id in corrected_excluded for v in _predecessors):
                 uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
                 break
+            _current_start = sorted(_predecessors, key=lambda v: v.version_id)[0].legal_interval.start
     if uncertainty == UncertaintyStatus.EXACT and unknown_candidates:
         uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
 

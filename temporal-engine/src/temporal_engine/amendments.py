@@ -1906,6 +1906,7 @@ def replay_amendments(
                     "recorded time unknown or after as_of_transaction; operation not yet known to the system",
                 )
             )
+            _mark_target(states, target, known_instruments, instruments_repealed, None, UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE, op.operation_id, invalid=False, conflicted=False)
             continue
 
         # ---- not yet effective at as_of_legal -> PENDING
@@ -2030,6 +2031,7 @@ def replay_amendments(
             _duplicate_correction_ids.update(_conflict.operation_ids)
     _correction_overlay_by_id: dict[str, ProvisionVersion] = {}
     _correction_context: dict[str, tuple[AmendmentOperation, str, AmendmentOperation]] = {}
+    _correction_outcome_by_id: dict[str, ExecutionStatus] = {}
     # Process corrections topologically by their corrects_operation_id links so
     # equal-timestamp chains do not depend on alphabetical operation ids.  The
     # recorded-time causality check below still rejects a correction that was
@@ -2055,8 +2057,6 @@ def replay_amendments(
         _correction_ops.append(_chosen)
         _pending_corrections.remove(_chosen)
     for corr in _correction_ops:
-        if corr.operation_id in _invalid_correction_ids or corr.operation_id in _cycle_correction_ids:
-            continue
         corr_known_at = _operation_known_at(corr, recorded_sys if _recorded_sys_explicit else None)
         corr_recorded_at = corr_known_at if corr_known_at is not None else recorded_sys
         corr_ev_ids, corr_ev_verified = note_evidence(corr)
@@ -2084,7 +2084,26 @@ def replay_amendments(
                 new_text=corr.new_text,
             )
 
+        if corr.operation_id in _invalid_correction_ids:
+            continue
+
+        if corr.operation_id in _cycle_correction_ids:
+            _correction_outcome_by_id[corr.operation_id] = ExecutionStatus.CONFLICT
+            applications.append(
+                _corr_application(
+                    ExecutionStatus.CONFLICT,
+                    ValidationStatus.NEEDS_OWNER_REVIEW,
+                    ConflictStatus.UNRESOLVED,
+                    "correction is part of a correction cycle; correction not applied",
+                )
+            )
+            _cycle_target_op = original_ops_by_id.get(corr.corrects_operation_id or "")
+            if _cycle_target_op is not None and _cycle_target_op.target_id in states:
+                _bump(states[_cycle_target_op.target_id], UncertaintyStatus.CONFLICTING_SOURCES)
+            continue
+
         if corr.operation_id in _duplicate_correction_ids:
+            _correction_outcome_by_id[corr.operation_id] = ExecutionStatus.CONFLICT
             applications.append(
                 _corr_application(
                     ExecutionStatus.CONFLICT,
@@ -2096,6 +2115,7 @@ def replay_amendments(
             continue
 
         if as_of_t is not None and (corr_known_at is None or corr_known_at > as_of_t):
+            _correction_outcome_by_id[corr.operation_id] = ExecutionStatus.PENDING
             applications.append(
                 _corr_application(
                     ExecutionStatus.PENDING,
@@ -2169,7 +2189,8 @@ def replay_amendments(
             _merged_effective_date = _merged_base.effective_date
             _next_context_op = corr
 
-        if corr_recorded_at < _target_version.transaction.recorded_at:
+        if corr_known_at is not None and corr_known_at < _target_version.transaction.recorded_at:
+            _correction_outcome_by_id[corr.operation_id] = ExecutionStatus.UNRESOLVED
             applications.append(
                 _corr_application(
                     ExecutionStatus.UNRESOLVED,
@@ -2179,9 +2200,20 @@ def replay_amendments(
                     prior_version_id=_target_version.version_id,
                 )
             )
+            _causal_state = states.get(_target_version.provision_id)
+            if _causal_state is not None:
+                if corr.operation_id in _causal_state.correction_operation_ids:
+                    _causal_state.correction_operation_ids.remove(corr.operation_id)
+                _bump(_causal_state, UncertaintyStatus.UNRESOLVED_AMENDMENT)
             continue
+        if corr_known_at is None:
+            corr_recorded_at = max(recorded_sys, _target_version.transaction.recorded_at)
 
         _unsupported_fields = {str(f).split(".")[0] for f in _changed}
+        _payload_change_keys = {
+            str(f).split(".", 1)[1] for f in _changed if str(f).startswith("payload.")
+        }
+        _supported_payload_keys = {"position", "partial", "affected_text_reference"}
         _supported_correction_types = {
             AmendmentOperationType.REPLACE_TEXT,
             AmendmentOperationType.INSERT_TEXT,
@@ -2191,9 +2223,11 @@ def replay_amendments(
         }
         if (
             _unsupported_fields & {"new_provision_number", "new_container", "new_scope", "target_id"}
+            or (_payload_change_keys and not _payload_change_keys.issubset(_supported_payload_keys))
             or _effective_type not in _supported_correction_types
             or _effective_text_op.target_id != _base_op.target_id
         ):
+            _correction_outcome_by_id[corr.operation_id] = ExecutionStatus.UNRESOLVED
             applications.append(
                 _corr_application(
                     ExecutionStatus.UNRESOLVED,
@@ -2203,6 +2237,11 @@ def replay_amendments(
                     prior_version_id=_target_version.version_id,
                 )
             )
+            _unsupported_state = states.get(_target_version.provision_id)
+            if _unsupported_state is not None:
+                if corr.operation_id in _unsupported_state.correction_operation_ids:
+                    _unsupported_state.correction_operation_ids.remove(corr.operation_id)
+                _bump(_unsupported_state, UncertaintyStatus.UNRESOLVED_AMENDMENT)
             continue
 
         _corrected_value = _corrected_text(
@@ -2247,6 +2286,44 @@ def replay_amendments(
         _has_downstream_original = bool(
             _root_idx is not None and _root_idx + 1 < len(_original_versions)
         )
+        _latest_predecessor_version = _predecessor_version
+        if _predecessor_version is not None:
+            def _version_root(version):
+                seen_ids: set[str] = set()
+                cur = version
+                while (
+                    cur.correction_of_version_id is not None
+                    and cur.correction_of_version_id in _chain_by_id
+                    and cur.version_id not in seen_ids
+                ):
+                    seen_ids.add(cur.version_id)
+                    cur = _chain_by_id[cur.correction_of_version_id]
+                return cur
+
+            def _version_depth(version) -> int:
+                depth = 0
+                seen_ids: set[str] = set()
+                cur = version
+                while (
+                    cur.correction_of_version_id is not None
+                    and cur.correction_of_version_id in _chain_by_id
+                    and cur.version_id not in seen_ids
+                ):
+                    seen_ids.add(cur.version_id)
+                    depth += 1
+                    cur = _chain_by_id[cur.correction_of_version_id]
+                return depth
+
+            _predecessor_candidates = [
+                v for v in _overlay_state.chain
+                if _version_root(v).version_id == _predecessor_version.version_id
+                and v.transaction.recorded_at <= corr_recorded_at
+            ]
+            if _predecessor_candidates:
+                _latest_predecessor_version = max(
+                    _predecessor_candidates,
+                    key=lambda v: (v.transaction.recorded_at, _version_depth(v), v.version_id),
+                )
 
         _overlay_interval = _target_version.legal_interval
         if (
@@ -2290,9 +2367,9 @@ def replay_amendments(
                     and _new_start is not None
                     and is_known(_new_start)
                     and _new_start.value is not None
-                    and is_known(_predecessor_version.legal_interval.start)
-                    and _predecessor_version.legal_interval.start.value is not None
-                    and _new_start.value < _predecessor_version.legal_interval.start.value
+                    and is_known(_latest_predecessor_version.legal_interval.start)
+                    and _latest_predecessor_version.legal_interval.start.value is not None
+                    and _new_start.value < _latest_predecessor_version.legal_interval.start.value
                 ):
                     _invalid_corrected_interval = True
                 if _new_start is not None and _predecessor_version is None and is_known(_new_start) and _new_start.value is not None and is_known(_target_version.legal_interval.start) and _target_version.legal_interval.start.value is not None and _new_start.value > _target_version.legal_interval.start.value:
@@ -2344,18 +2421,18 @@ def replay_amendments(
 
         if _overlay_interval != _target_version.legal_interval and _predecessor_version is not None and _merged_effective_date is not None:
             _predecessor_overlay = replace(
-                _predecessor_version,
-                version_id=f"{_predecessor_version.provision_id}@{corr.operation_id}-predecessor",
+                _latest_predecessor_version,
+                version_id=f"{_latest_predecessor_version.provision_id}@{corr.operation_id}-predecessor",
                 legal_interval=LegalInterval(
-                    start=_predecessor_version.legal_interval.start,
+                    start=_latest_predecessor_version.legal_interval.start,
                     end=_merged_effective_date,
-                    start_inclusive=_predecessor_version.legal_interval.start_inclusive,
+                    start_inclusive=_latest_predecessor_version.legal_interval.start_inclusive,
                     end_inclusive=False,
                 ),
                 transaction=TransactionInterval(recorded_at=corr_recorded_at),
-                source_id=corr.source_amendment_id or _predecessor_version.source_id,
-                evidence_ids=tuple(sorted(set(_predecessor_version.evidence_ids) | set(corr_ev_ids))),
-                correction_of_version_id=_predecessor_version.version_id,
+                source_id=corr.source_amendment_id or _latest_predecessor_version.source_id,
+                evidence_ids=tuple(sorted(set(_latest_predecessor_version.evidence_ids) | set(corr_ev_ids))),
+                correction_of_version_id=_latest_predecessor_version.version_id,
             )
             if not any(v.version_id == _predecessor_overlay.version_id for v in _overlay_state.chain):
                 _overlay_state.chain.append(_predecessor_overlay)
@@ -2528,7 +2605,19 @@ def replay_amendments(
         sorted({(c.target_id, c.status.value, c.commencement_date, c.condition, c.event_ids, c.evidence_ids, c.source_amendment_ids, c.delayed, c.retroactive, c.reason): c for c in commencement_results}.values(), key=lambda c: c.target_id)
     )
 
-    corrections_sorted = correction_resolution.corrections
+    _application_status_by_id: dict[str, ExecutionStatus] = {}
+    for _app in applications:
+        _application_status_by_id.setdefault(_app.operation_id, _app.status)
+    corrections_sorted = tuple(
+        replace(
+            c,
+            status=_correction_outcome_by_id.get(
+                c.correction_operation_id,
+                _application_status_by_id.get(c.correction_operation_id, c.status),
+            ),
+        )
+        for c in correction_resolution.corrections
+    )
     invalid_corrections_sorted = correction_resolution.invalid
     conflicts_sorted = tuple(sorted({c.conflict_id: c for c in conflicts}.values(), key=lambda c: c.conflict_id))
 
@@ -2542,7 +2631,7 @@ def replay_amendments(
             agg = p.uncertainty
     if conflicts_sorted and agg != UncertaintyStatus.CONFLICTING_SOURCES:
         agg = UncertaintyStatus.CONFLICTING_SOURCES
-    if unresolved_list and agg == UncertaintyStatus.EXACT:
+    if (unresolved_list or invalid_list) and agg == UncertaintyStatus.EXACT:
         agg = UncertaintyStatus.UNRESOLVED_AMENDMENT
 
     # referenced evidence ids + provided evidence ids
