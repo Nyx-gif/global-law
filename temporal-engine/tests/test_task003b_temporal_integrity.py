@@ -753,5 +753,27 @@ class H1H2CommencementRetroactive(unittest.TestCase):
         )
 
 
+class H8StandaloneAndF11Evidence(unittest.TestCase):
+    def test_standalone_renumber_without_new_number_is_unresolved(self) -> None:
+        renumber = op(
+            "r1", date(2021, 1, 1), None, otype=AmendmentOperationType.RENUMBER_PROVISION, recorded_at=T1,
+        )
+        applied = apply_operation(renumber, base(), recorded_at=T1)
+        self.assertEqual(applied.application.status, ExecutionStatus.UNRESOLVED)
+        self.assertIsNone(applied.resulting_version)
+
+    def test_version_at_known_evidence_downgrades_missing_evidence(self) -> None:
+        version = ProvisionVersion(
+            version_id="v1", provision_id="p1", original_text=SYNTHETIC + " text", normalized_text="text",
+            legal_interval=LegalInterval(start=LegalDate.known(date(2020, 1, 1)), end=LegalDate.not_applicable()),
+            transaction=TransactionInterval(recorded_at=T1), source_id="src", evidence_ids=("missing-ev",),
+        )
+        sel = version_at(
+            [version], date(2021, 1, 1), transaction_time=T1, identifier="p1",
+            known_evidence_ids={"other-evidence"},
+        )
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+
+
 if __name__ == "__main__":
     unittest.main()

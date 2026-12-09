@@ -3430,6 +3430,11 @@ def _apply_operation(
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, "provision repealed", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.RENUMBER_PROVISION:
+        if not op.new_provision_number:
+            if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
+                st.applied_operation_ids.pop()
+            _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+            return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "renumber requires new_provision_number", applied_correction_ids=applied_correction_ids)]
         old_number = st.provision_number
         st.provision_number = op.new_provision_number
         if op.new_provision_number:
@@ -3438,6 +3443,11 @@ def _apply_operation(
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"renumbered {old_number!r} -> {op.new_provision_number!r}; stable provision_id unchanged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.MOVE_PROVISION:
+        if op.new_container is None and op.new_scope is None:
+            if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
+                st.applied_operation_ids.pop()
+            _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+            return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "move requires new_container or new_scope", applied_correction_ids=applied_correction_ids)]
         if op.new_container is not None:
             st.container = op.new_container
             moved[target] = op.new_container
@@ -3447,6 +3457,11 @@ def _apply_operation(
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"moved to container {st.container!r}; stable provision_id unchanged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.MODIFY_SCOPE:
+        if not op.new_scope:
+            if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
+                st.applied_operation_ids.pop()
+            _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+            return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "modify scope requires new_scope", applied_correction_ids=applied_correction_ids)]
         st.scope = op.new_scope
         scope_changes[target] = op.new_scope or ""
         new_version = _close(st, op, recorded_sys, eff)

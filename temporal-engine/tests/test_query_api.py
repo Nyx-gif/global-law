@@ -80,6 +80,22 @@ class QueryApiTests(unittest.TestCase):
         result = engine.retrieve_provision_as_of("p1", "2021-01-01")
         self.assertEqual(result.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
 
+    def test_legacy_unknown_recorded_operation_downgrades_query(self) -> None:
+        from temporal_engine.domain import AmendmentOperation, AmendmentOperationType, ValidationStatus
+
+        legacy_op = AmendmentOperation(
+            operation_id="legacy", operation_type=AmendmentOperationType.REPLACE_TEXT, target_id="p1",
+            source_amendment_id="synthetic-amendment", evidence_id="synthetic-evidence",
+            effective_date=LegalDate.known(date(2021, 1, 1)), original_text_reference="synthetic",
+            resulting_text_reference="synthetic", old_text="original", new_text="v1",
+            validation_status=ValidationStatus.VALID, evidence_ids=("synthetic-evidence",),
+        )
+        engine = TemporalQueryEngine(
+            versions=[self.v2], operations=[legacy_op], evidence={"synthetic-evidence": self.evidence}
+        )
+        result = engine.retrieve_provision_as_of("p1", "2023-01-01")
+        self.assertNotEqual(result.uncertainty, UncertaintyStatus.EXACT)
+
     def test_unknown_propagates(self) -> None:
         result = self.engine.retrieve_provision_as_of("missing", "2024-01-01")
         self.assertNotEqual(result.uncertainty, UncertaintyStatus.EXACT)

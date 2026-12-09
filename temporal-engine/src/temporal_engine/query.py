@@ -205,6 +205,22 @@ class TemporalQueryEngine:
             and any(eid not in self.evidence for eid in version.evidence_ids)
         ):
             uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
+        elif (
+            version is not None
+            and uncertainty == UncertaintyStatus.EXACT
+            and selection.legal_date is not None
+            and any(
+                op.target_id == provision_id
+                and getattr(op, "recorded_at", None) is None
+                and is_known(op.effective_date)
+                and op.effective_date.value is not None
+                and op.effective_date.value <= selection.legal_date
+                for op in self.operations
+            )
+        ):
+            # F6/F7: an operation with unknown recorded time may precede this
+            # version legally; a downstream EXACT claim would hide that gap.
+            uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
         return QueryResult(
             provision_id=provision_id,
             legal_date=selection.legal_date,

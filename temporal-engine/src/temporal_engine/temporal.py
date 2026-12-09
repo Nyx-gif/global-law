@@ -818,6 +818,7 @@ def version_at(
     axis: TemporalAxis = TemporalAxis.LEGAL_VALID_TIME,
     query: TemporalQuery | None = None,
     identifier: str | None = None,
+    known_evidence_ids: Iterable[str] | None = None,
 ) -> VersionSelection:
     """Select a version at explicit legal time AND system time.
 
@@ -1077,6 +1078,15 @@ def version_at(
             winner = None  # type: ignore[assignment]
         elif _recorded_tied:
             winner = sorted(_recorded_tied, key=_version_transaction_key)[-1]
+
+    if (
+        winner is not None
+        and uncertainty == UncertaintyStatus.EXACT
+        and known_evidence_ids is not None
+    ):
+        _known_evidence = set(known_evidence_ids)
+        if any(eid not in _known_evidence for eid in winner.evidence_ids):
+            uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
 
     return VersionSelection(
         version=winner,
