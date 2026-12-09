@@ -2947,14 +2947,42 @@ def _apply_operation(
                 else:
                     st.partial_repeal = True
                     _bump(st, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+                    affected = op.repeal_text or (op.payload.get("affected_text_reference") if op.payload else None)
+                    if affected is not None and affected in st.original_text:
+                        new_text = st.original_text.replace(affected, "")
+                        _close(st, op, recorded_sys, eff, original_text=new_text, repeal_text=affected)
+                        st.original_text = new_text
+                        st.normalized_text = normalize_text(new_text)
+                        st.applied_operation_ids.append(op.operation_id)
+                        repealed_ids.append(pid)
+                    else:
+                        _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
         # instrument with no provisions still repealed at instrument level
-        app = base_app(
-            ExecutionStatus.APPLIED,
-            ValidationStatus.VALID,
-            ConflictStatus.NONE,
-            f"instrument {target!r} repealed; provisions repealed: {sorted(repealed_ids)}",
-            applied_correction_ids=applied_correction_ids,
-        )
+        if _is_partial(op):
+            if repealed_ids:
+                app = base_app(
+                    ExecutionStatus.APPLIED,
+                    ValidationStatus.VALID,
+                    ConflictStatus.NONE,
+                    f"partial instrument repeal applied; affected provisions: {sorted(repealed_ids)}",
+                    applied_correction_ids=applied_correction_ids,
+                )
+            else:
+                app = base_app(
+                    ExecutionStatus.UNRESOLVED,
+                    ValidationStatus.UNKNOWN,
+                    ConflictStatus.CONFLICTING_SOURCES,
+                    "partial instrument repeal affected text not found in any matching provision",
+                    applied_correction_ids=applied_correction_ids,
+                )
+        else:
+            app = base_app(
+                ExecutionStatus.APPLIED,
+                ValidationStatus.VALID,
+                ConflictStatus.NONE,
+                f"instrument {target!r} repealed; provisions repealed: {sorted(repealed_ids)}",
+                applied_correction_ids=applied_correction_ids,
+            )
         return [app]
 
     st = states.get(target)
@@ -3140,12 +3168,20 @@ def _apply_operation(
     if op_type == AmendmentOperationType.REPEAL_PROVISION:
         partial = _is_partial(op)
         if partial:
+            affected = op.repeal_text or (op.payload.get("affected_text_reference") if op.payload else None)
             st.partial_repeal = True
             _bump(st, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+            if affected is not None and affected in st.original_text:
+                new_text = st.original_text.replace(affected, "")
+                new_version = _close(st, op, recorded_sys, eff, original_text=new_text, repeal_text=affected)
+                st.original_text = new_text
+                st.normalized_text = normalize_text(new_text)
+                return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, "partial repeal applied; affected text removed and remainder preserved", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
+            # Affected text missing/unidentifiable: never fabricate a remainder.
+            if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
+                st.applied_operation_ids.pop()
             _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
-            new_version = _close(st, op, recorded_sys, eff, repeal_text=op.repeal_text or op.payload.get("affected_text_reference") if op.payload else op.repeal_text)
-            # partial repeal: provision not fully repealed; resulting text not silently dropped
-            return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "partial repeal; resulting text not fully reconstructable from evidence; flagged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
+            return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.CONFLICTING_SOURCES, "partial repeal affected text not found; resulting text not reconstructable", applied_correction_ids=applied_correction_ids)]
         new_version = _close(st, op, recorded_sys, eff, repealed=True, repeal_text=op.repeal_text)
         st.repealed = True
         st.repeal_text = op.repeal_text

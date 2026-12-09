@@ -31,7 +31,7 @@ def base() -> ProvisionVersion:
     )
 
 
-def op(oid, eff, txt, otype=AmendmentOperationType.REPLACE_TEXT, *, recorded_at=None, corrects_operation_id=None, old_text=None, new_effective_date=None, new_provision_number=None, target_id="p1", execution_status=ExecutionStatus.PENDING, validation_status=ValidationStatus.VALID, conflict_status=ConflictStatus.NONE):
+def op(oid, eff, txt, otype=AmendmentOperationType.REPLACE_TEXT, *, recorded_at=None, corrects_operation_id=None, old_text=None, new_effective_date=None, new_provision_number=None, target_id="p1", execution_status=ExecutionStatus.PENDING, validation_status=ValidationStatus.VALID, conflict_status=ConflictStatus.NONE, payload=None):
     return AmendmentOperation(
         operation_id=oid, operation_type=otype, target_id=target_id, source_amendment_id="amd", evidence_id="ev",
         effective_date=LegalDate.known(eff), original_text_reference=None, resulting_text_reference=None,
@@ -40,6 +40,7 @@ def op(oid, eff, txt, otype=AmendmentOperationType.REPLACE_TEXT, *, recorded_at=
         recorded_at=recorded_at, corrects_operation_id=corrects_operation_id,
         new_effective_date=LegalDate.known(new_effective_date) if new_effective_date is not None else None,
         new_provision_number=new_provision_number,
+        payload=payload or {},
     )
 
 
@@ -614,6 +615,49 @@ class H6Conflicts(unittest.TestCase):
         self.assertTrue(any(set(c.operation_ids) == {"a", "b"} for c in conflicts))
         result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T1)
         self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
+
+
+class H7PartialRepeal(unittest.TestCase):
+    def _alpha_base(self) -> ProvisionVersion:
+        return ProvisionVersion(
+            version_id="base", provision_id="p1", original_text=SYNTHETIC + " alpha beta", normalized_text="alpha beta",
+            legal_interval=LegalInterval(start=LegalDate.known(date(2020, 1, 1)), end=LegalDate.not_applicable()),
+            transaction=TransactionInterval(recorded_at=datetime(2019, 1, 1, tzinfo=UTC)), source_id="src", evidence_ids=("ev",),
+        )
+
+    def test_partial_provision_repeal_removes_only_affected_text(self) -> None:
+        partial = op(
+            "pr", date(2021, 1, 1), None, otype=AmendmentOperationType.REPEAL_PROVISION,
+            recorded_at=T1, payload={"partial": "true", "affected_text_reference": "alpha"},
+        )
+        result = replay_amendments(base_versions=[self._alpha_base()], operations=[partial], provisions=prov(), recorded_at=T1)
+        provision = result.provision("p1")
+        self.assertIn("beta", provision.original_text)
+        self.assertNotIn("alpha", provision.original_text)
+        self.assertFalse(provision.repealed)
+        self.assertTrue(provision.partial_repeal)
+        app = next(a for a in result.applications if a.operation_id == "pr")
+        self.assertEqual(app.status, ExecutionStatus.APPLIED)
+
+    def test_partial_repeal_missing_affected_text_is_unresolved(self) -> None:
+        partial = op(
+            "pr", date(2021, 1, 1), None, otype=AmendmentOperationType.REPEAL_PROVISION,
+            recorded_at=T1, payload={"partial": "true", "affected_text_reference": "missing"},
+        )
+        result = replay_amendments(base_versions=[self._alpha_base()], operations=[partial], provisions=prov(), recorded_at=T1)
+        app = next(a for a in result.applications if a.operation_id == "pr")
+        self.assertEqual(app.status, ExecutionStatus.UNRESOLVED)
+        self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " alpha beta")
+
+    def test_partial_instrument_repeal_does_not_repeal_instrument(self) -> None:
+        partial = op(
+            "pr", date(2021, 1, 1), None, otype=AmendmentOperationType.REPEAL_INSTRUMENT,
+            recorded_at=T1, target_id="inst", payload={"partial": "true", "affected_text_reference": "alpha"},
+        )
+        result = replay_amendments(base_versions=[self._alpha_base()], operations=[partial], provisions=prov(), recorded_at=T1)
+        self.assertNotIn("inst", result.instruments_repealed)
+        self.assertIn("beta", result.provision("p1").original_text)
+        self.assertNotIn("alpha", result.provision("p1").original_text)
 
 
 if __name__ == "__main__":
