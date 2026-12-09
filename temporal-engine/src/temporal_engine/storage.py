@@ -46,12 +46,13 @@ class Storage(Protocol):
 
 def _redact_details(details: dict) -> dict:
     redacted: dict[str, str] = {}
-    counts: dict[str, int] = {}
     for k, v in details.items():
         base_key = redact_secrets(str(k), include_pii_email=True)
-        count = counts.get(base_key, 0) + 1
-        counts[base_key] = count
-        key = base_key if count == 1 else f"{base_key}-{count}"
+        key = base_key
+        suffix = 1
+        while key in redacted:
+            suffix += 1
+            key = f"{base_key}-{suffix}"
         redacted[key] = redact_secrets(str(v), include_pii_email=True)
     return redacted
 

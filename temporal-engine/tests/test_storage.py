@@ -84,6 +84,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(set(stored.details.values()), {"first", "second"})
         self.assertNotIn("@example.com", " ".join(stored.details.keys()))
 
+    def test_audit_redacted_key_collision_with_literal_suffix_preserves_entries(self) -> None:
+        record = AuditRecord(
+            audit_id="a-collide-2", actor="synthetic", action="append", target_id="p1",
+            occurred_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            details={"a@example.com": "first", "b@example.com": "second", "[REDACTED]-2": "third"},
+        )
+        self.storage.append_audit(record)
+        stored = self.storage.audit_records()[0]
+        self.assertEqual(set(stored.details.values()), {"first", "second", "third"})
+
     def test_partial_database_fails_cleanly_at_open(self) -> None:
         import sqlite3
 

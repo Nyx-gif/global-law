@@ -802,6 +802,28 @@ class H8StandaloneAndF11Evidence(unittest.TestCase):
         self.assertEqual(applied.application.status, ExecutionStatus.UNRESOLVED)
         self.assertIsNone(applied.resulting_version)
 
+    def test_standalone_renumber_whitespace_is_unresolved(self) -> None:
+        renumber = op(
+            "r1", date(2021, 1, 1), None, otype=AmendmentOperationType.RENUMBER_PROVISION,
+            recorded_at=T1, new_provision_number="   ",
+        )
+        applied = apply_operation(renumber, base(), recorded_at=T1)
+        self.assertEqual(applied.application.status, ExecutionStatus.UNRESOLVED)
+        self.assertIsNone(applied.resulting_version)
+
+    def test_move_non_string_container_validates_without_crash(self) -> None:
+        from temporal_engine.amendments import validate_operation
+
+        move = AmendmentOperation(
+            operation_id="m1", operation_type=AmendmentOperationType.MOVE_PROVISION, target_id="p1",
+            source_amendment_id="amd", evidence_id="ev", effective_date=LegalDate.known(date(2021, 1, 1)),
+            original_text_reference=None, resulting_text_reference=None,
+            new_container=123,  # type: ignore[arg-type]
+            validation_status=ValidationStatus.VALID, evidence_ids=("ev",), recorded_at=T1,
+        )
+        codes = {issue.code for issue in validate_operation(move, known_targets=["p1"])}
+        self.assertIn("MISSING_NEW_CONTAINER", codes)
+
     def test_standalone_renumber_without_new_number_is_unresolved(self) -> None:
         renumber = op(
             "r1", date(2021, 1, 1), None, otype=AmendmentOperationType.RENUMBER_PROVISION, recorded_at=T1,
