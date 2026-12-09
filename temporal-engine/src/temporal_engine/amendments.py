@@ -1909,6 +1909,40 @@ def replay_amendments(
             _mark_target(states, target, known_instruments, instruments_repealed, None, UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE, op.operation_id, invalid=False, conflicted=False)
             continue
 
+        # ---- H9: honour input status; never re-apply a non-pending operation
+        if (
+            op.execution_status != ExecutionStatus.PENDING
+            or op.validation_status == ValidationStatus.INVALID
+            or op.conflict_status in {ConflictStatus.CONFLICTING_SOURCES, ConflictStatus.UNRESOLVED}
+        ):
+            if op.execution_status == ExecutionStatus.APPLIED:
+                _input_status = ExecutionStatus.PENDING
+                _input_validation = ValidationStatus.VALID if op.validation_status == ValidationStatus.VALID else ValidationStatus.UNKNOWN
+                _input_reason = "operation already marked APPLIED on input; not re-applied"
+            elif op.execution_status == ExecutionStatus.CONFLICT or op.conflict_status == ConflictStatus.CONFLICTING_SOURCES:
+                _input_status = ExecutionStatus.CONFLICT
+                _input_validation = ValidationStatus.NEEDS_OWNER_REVIEW
+                _input_reason = "operation input is conflicted; not applied"
+            elif op.execution_status == ExecutionStatus.INVALID or op.validation_status == ValidationStatus.INVALID:
+                _input_status = ExecutionStatus.INVALID
+                _input_validation = ValidationStatus.INVALID
+                _input_reason = "operation input is invalid; not applied"
+            else:
+                _input_status = op.execution_status
+                _input_validation = ValidationStatus.UNKNOWN
+                _input_reason = f"operation input status {op.execution_status.value} is not pending; not applied"
+            applications.append(base_app(_input_status, _input_validation, op.conflict_status, _input_reason))
+            _mark_target(
+                states, target, known_instruments, instruments_repealed, None,
+                UncertaintyStatus.CONFLICTING_SOURCES if _input_status == ExecutionStatus.CONFLICT else UncertaintyStatus.UNRESOLVED_AMENDMENT,
+                op.operation_id,
+                invalid=_input_status == ExecutionStatus.INVALID,
+                conflicted=_input_status == ExecutionStatus.CONFLICT,
+                known_provision_ids=known_provision_ids,
+                conflicting=_input_status == ExecutionStatus.CONFLICT,
+            )
+            continue
+
         # ---- not yet effective at as_of_legal -> PENDING
         assert eff.value is not None
         if as_of_legal is not None and eff.value > as_of_legal:
@@ -2852,6 +2886,13 @@ def _apply_operation(
 
     # ---- instrument-wide repeal -----------------------------------------
     if op_type == AmendmentOperationType.REPEAL_INSTRUMENT:
+        if is_known(eff) and eff.value is not None:
+            for _pid, _st in sorted(states.items()):
+                if (_st.instrument_id == target or _pid == target) and _st.chain:
+                    _prev_start = _st.chain[-1].legal_interval.start
+                    if is_known(_prev_start) and _prev_start.value is not None and eff.value < _prev_start.value:
+                        _bump(_st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+                        return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.CONFLICTING_SOURCES, "effective date precedes a current legal version start; inverted interval rejected", applied_correction_ids=applied_correction_ids)]
         # A12: partial repeal does not mark the instrument itself repealed.
         if not _is_partial(op):
             instruments_repealed.add(target)
@@ -2881,8 +2922,10 @@ def _apply_operation(
 
     st = states.get(target)
     if st is None:
-        # target is instrument-level only; handled above
-        return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, "applied at instrument level", applied_correction_ids=applied_correction_ids)]
+        # Only REPEAL_INSTRUMENT (handled above) has an instrument-level effect
+        # in this function.  A provision operation targeted at an instrument
+        # performs no declared provision effect here; never report APPLIED.
+        return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "operation targets an instrument, not a provision; no provision effect applied", applied_correction_ids=applied_correction_ids)]
 
     # missing baseline text is never fabricated
     if not st.has_baseline and op_type in _TEXT_MUTATING:
@@ -2897,6 +2940,23 @@ def _apply_operation(
                 applied_correction_ids=applied_correction_ids,
             )
         ]
+
+    # H3: never let LegalInterval construction escape as an uncontrolled crash.
+    # An operation effective before the current legal version starts would
+    # invert that version's interval; fail closed as UNRESOLVED instead.
+    if st.chain and is_known(eff) and eff.value is not None:
+        _prev_start = st.chain[-1].legal_interval.start
+        if is_known(_prev_start) and _prev_start.value is not None and eff.value < _prev_start.value:
+            _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+            return [
+                base_app(
+                    ExecutionStatus.UNRESOLVED,
+                    ValidationStatus.UNKNOWN,
+                    ConflictStatus.CONFLICTING_SOURCES,
+                    "effective date precedes current legal version start; inverted interval rejected",
+                    applied_correction_ids=applied_correction_ids,
+                )
+            ]
 
     st.applied_operation_ids.append(op.operation_id)
     for cid in applied_correction_ids:
@@ -3085,9 +3145,12 @@ def _apply_operation(
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, kind, resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
-        # corrections are resolved pre-ordering; reaching here means no-op
+        # A standalone correction has no targeted resulting version in this
+        # state and creates no overlay here.  It must be replayed through
+        # replay_amendments (which appends correction overlays); never APPLIED.
         st.applied_operation_ids.pop()
-        return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, "correction recorded; applied to corrected operation", applied_correction_ids=applied_correction_ids)]
+        _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "standalone correction cannot be applied without the targeted operation replay; use replay_amendments", applied_correction_ids=applied_correction_ids)]
 
     # unknown operation type -> unresolved, never silently applied
     st.applied_operation_ids.pop()
@@ -3200,6 +3263,26 @@ def apply_operation(
 
     known_provision_ids = set(known_targets) | {pid}
     known_instruments_set = set(known_instruments) | ({instrument_id} if instrument_id else set())
+
+    # H9: honour an input non-pending/invalid/conflicted status standalone too.
+    if (
+        op.execution_status != ExecutionStatus.PENDING
+        or op.validation_status == ValidationStatus.INVALID
+        or op.conflict_status in {ConflictStatus.CONFLICTING_SOURCES, ConflictStatus.UNRESOLVED}
+    ):
+        if op.execution_status == ExecutionStatus.APPLIED:
+            _status, _validation = ExecutionStatus.PENDING, ValidationStatus.VALID if op.validation_status == ValidationStatus.VALID else ValidationStatus.UNKNOWN
+            _reason = "operation already marked APPLIED on input; not re-applied"
+        elif op.execution_status == ExecutionStatus.CONFLICT or op.conflict_status == ConflictStatus.CONFLICTING_SOURCES:
+            _status, _validation = ExecutionStatus.CONFLICT, ValidationStatus.NEEDS_OWNER_REVIEW
+            _reason = "operation input is conflicted; not applied"
+        elif op.execution_status == ExecutionStatus.INVALID or op.validation_status == ValidationStatus.INVALID:
+            _status, _validation = ExecutionStatus.INVALID, ValidationStatus.INVALID
+            _reason = "operation input is invalid; not applied"
+        else:
+            _status, _validation = op.execution_status, ValidationStatus.UNKNOWN
+            _reason = f"operation input status {op.execution_status.value} is not pending; not applied"
+        return AppliedOperation(application=base_app(_status, _validation, op.conflict_status, _reason), resulting_version=None)
 
     # invalid target
     if op.target_id != pid and op.operation_type not in _COMMENCEMENT_TYPES and op.target_id not in known_provision_ids and op.target_id not in known_instruments_set:

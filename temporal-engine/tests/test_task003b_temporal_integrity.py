@@ -9,9 +9,9 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from temporal_engine.amendments import replay_amendments
+from temporal_engine.amendments import apply_operation, replay_amendments
 from temporal_engine.domain import (
-    AmendmentOperation, AmendmentOperationType, LegalDate, LegalInterval, LegalProvision,
+    AmendmentOperation, AmendmentOperationType, ConflictStatus, ExecutionStatus, LegalDate, LegalInterval, LegalProvision,
     ProvisionVersion, TransactionInterval, UncertaintyStatus, ValidationStatus,
 )
 from temporal_engine.storage import SQLiteStorage
@@ -30,11 +30,12 @@ def base() -> ProvisionVersion:
     )
 
 
-def op(oid, eff, txt, otype=AmendmentOperationType.REPLACE_TEXT, *, recorded_at=None, corrects_operation_id=None, old_text=None, new_effective_date=None, new_provision_number=None):
+def op(oid, eff, txt, otype=AmendmentOperationType.REPLACE_TEXT, *, recorded_at=None, corrects_operation_id=None, old_text=None, new_effective_date=None, new_provision_number=None, target_id="p1", execution_status=ExecutionStatus.PENDING, validation_status=ValidationStatus.VALID, conflict_status=ConflictStatus.NONE):
     return AmendmentOperation(
-        operation_id=oid, operation_type=otype, target_id="p1", source_amendment_id="amd", evidence_id="ev",
+        operation_id=oid, operation_type=otype, target_id=target_id, source_amendment_id="amd", evidence_id="ev",
         effective_date=LegalDate.known(eff), original_text_reference=None, resulting_text_reference=None,
-        old_text=old_text, new_text=txt, validation_status=ValidationStatus.VALID, evidence_ids=("ev",),
+        old_text=old_text, new_text=txt, execution_status=execution_status, validation_status=validation_status,
+        conflict_status=conflict_status, evidence_ids=("ev",),
         recorded_at=recorded_at, corrects_operation_id=corrects_operation_id,
         new_effective_date=LegalDate.known(new_effective_date) if new_effective_date is not None else None,
         new_provision_number=new_provision_number,
@@ -459,6 +460,55 @@ class C2CorrectionHistory(unittest.TestCase):
         r2 = replay_amendments(operations=list(reversed(correction_ops())), **kwargs)
         self.assertEqual(r1.versions, r2.versions)
         self.assertEqual(r1.provision("p1").original_text, r2.provision("p1").original_text)
+
+
+class H3H8H9HonestStatuses(unittest.TestCase):
+    def test_replace_before_base_start_is_unresolved_not_crash(self) -> None:
+        bad = op("bad", date(2019, 1, 1), "changed", recorded_at=T1, old_text="original")
+        result = replay_amendments(base_versions=[base()], operations=[bad], provisions=prov(), recorded_at=T1)
+        app = next(a for a in result.applications if a.operation_id == "bad")
+        self.assertEqual(app.status, ExecutionStatus.UNRESOLVED)
+        self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
+        self.assertNotIn("p1@bad", {v.version_id for v in result.versions})
+
+    def test_instrument_target_text_op_is_not_applied(self) -> None:
+        bad = op("bad", date(2021, 1, 1), "changed", recorded_at=T1, target_id="inst")
+        result = replay_amendments(base_versions=[base()], operations=[bad], provisions=prov(), recorded_at=T1)
+        app = next(a for a in result.applications if a.operation_id == "bad")
+        self.assertNotEqual(app.status, ExecutionStatus.APPLIED)
+        self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
+
+    def test_standalone_correction_is_unresolved_without_version(self) -> None:
+        corr = op(
+            "c1", date(2021, 1, 1), "corrected",
+            otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+            recorded_at=T3, corrects_operation_id="a1", old_text="original",
+        )
+        applied = apply_operation(corr, base(), recorded_at=T3)
+        self.assertEqual(applied.application.status, ExecutionStatus.UNRESOLVED)
+        self.assertIsNone(applied.resulting_version)
+
+    def test_input_applied_status_is_not_reapplied(self) -> None:
+        already = op(
+            "a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original",
+            execution_status=ExecutionStatus.APPLIED,
+        )
+        result = replay_amendments(base_versions=[base()], operations=[already], provisions=prov(), recorded_at=T1)
+        app = next(a for a in result.applications if a.operation_id == "a1")
+        self.assertEqual(app.status, ExecutionStatus.PENDING)
+        self.assertNotIn("p1@a1", {v.version_id for v in result.versions})
+        self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
+
+    def test_input_invalid_status_is_not_applied(self) -> None:
+        invalid = op(
+            "a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original",
+            execution_status=ExecutionStatus.INVALID, validation_status=ValidationStatus.INVALID,
+        )
+        result = replay_amendments(base_versions=[base()], operations=[invalid], provisions=prov(), recorded_at=T1)
+        app = next(a for a in result.applications if a.operation_id == "a1")
+        self.assertEqual(app.status, ExecutionStatus.INVALID)
+        self.assertNotIn("p1@a1", {v.version_id for v in result.versions})
+        self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
 
 
 if __name__ == "__main__":
