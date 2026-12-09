@@ -969,9 +969,9 @@ def validate_operation(
         issues.append(ValidationIssue("MISSING_RETROACTIVE_PAYLOAD", "RETROACTIVE_EFFECT requires new_text or payload", "new_text"))
     if t == AmendmentOperationType.RENUMBER_PROVISION and not op.new_provision_number:
         issues.append(ValidationIssue("MISSING_NEW_PROVISION_NUMBER", "RENUMBER_PROVISION requires new_provision_number", "new_provision_number"))
-    if t == AmendmentOperationType.MOVE_PROVISION and not op.new_container and not op.new_scope:
+    if t == AmendmentOperationType.MOVE_PROVISION and not (op.new_container and op.new_container.strip()) and not (op.new_scope and op.new_scope.strip()):
         issues.append(ValidationIssue("MISSING_NEW_CONTAINER", "MOVE_PROVISION requires new_container or new_scope", "new_container"))
-    if t == AmendmentOperationType.MODIFY_SCOPE and not op.new_scope:
+    if t == AmendmentOperationType.MODIFY_SCOPE and not (op.new_scope and op.new_scope.strip()):
         issues.append(ValidationIssue("MISSING_NEW_SCOPE", "MODIFY_SCOPE requires new_scope", "new_scope"))
     if t in _COMMENCEMENT_TYPES and op.new_effective_date is None and not op.payload:
         issues.append(ValidationIssue("MISSING_NEW_EFFECTIVE_DATE", f"{t.value} requires new_effective_date", "new_effective_date"))
@@ -3466,21 +3466,21 @@ def _apply_operation(
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"renumbered {old_number!r} -> {op.new_provision_number!r}; stable provision_id unchanged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.MOVE_PROVISION:
-        if not op.new_container and not op.new_scope:
+        if not (op.new_container and op.new_container.strip()) and not (op.new_scope and op.new_scope.strip()):
             if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
                 st.applied_operation_ids.pop()
             _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
             return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "move requires new_container or new_scope", applied_correction_ids=applied_correction_ids)]
-        if op.new_container is not None:
+        if op.new_container and op.new_container.strip():
             st.container = op.new_container
             moved[target] = op.new_container
-        if op.new_scope is not None:
+        if op.new_scope and op.new_scope.strip():
             st.scope = op.new_scope
         new_version = _close(st, op, recorded_sys, eff)
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"moved to container {st.container!r}; stable provision_id unchanged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.MODIFY_SCOPE:
-        if not op.new_scope:
+        if not (op.new_scope and op.new_scope.strip()):
             if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
                 st.applied_operation_ids.pop()
             _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
