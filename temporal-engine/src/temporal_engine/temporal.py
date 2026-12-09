@@ -876,17 +876,32 @@ def version_at(
         )
 
     if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
-        # Collapse to the latest-recorded version per target, then pick the
-        # deterministic winner across targets.
-        latest: dict[str, ProvisionVersion | InstrumentVersion] = {}
+        # Collapse to the latest-recorded version(s) per target.  Keeping ties
+        # lets conflict detection below decide; a pure recorded chain for one
+        # target has a single latest version and is not a legal conflict.
         per_target: dict[str, list[ProvisionVersion | InstrumentVersion]] = {}
         for v in matches:
-            key = _version_target_id(v)
-            per_target.setdefault(key, []).append(v)
-            cur = latest.get(key)
-            if cur is None or _version_transaction_key(v) > _version_transaction_key(cur):
-                latest[key] = v
-        candidates_out = sorted(latest.values(), key=_version_transaction_key)
+            per_target.setdefault(_version_target_id(v), []).append(v)
+        candidates_out: list[ProvisionVersion | InstrumentVersion] = []
+        for _key in sorted(per_target):
+            _target_versions = per_target[_key]
+            _max_recorded = max(v.transaction.recorded_at for v in _target_versions)
+            _recorded_tied = [
+                v for v in _target_versions if v.transaction.recorded_at == _max_recorded
+            ]
+            _known_starts = [
+                v.legal_interval.start.value
+                for v in _recorded_tied
+                if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
+            ]
+            if _known_starts:
+                _max_start = max(_known_starts)
+                _recorded_tied = [
+                    v for v in _recorded_tied
+                    if v.legal_interval.start.value == _max_start
+                ]
+            candidates_out.extend(_recorded_tied)
+        candidates_out = sorted(candidates_out, key=_version_transaction_key)
         winner = candidates_out[-1]
     else:
         per_target = {}
@@ -899,7 +914,10 @@ def version_at(
     conflict_status = ConflictStatus.NONE
     uncertainty = UncertaintyStatus.EXACT
     winner_target = _version_target_id(winner)
-    same_target = [v for v in per_target.get(winner_target, [])]
+    if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
+        same_target = [v for v in candidates_out if _version_target_id(v) == winner_target]
+    else:
+        same_target = [v for v in per_target.get(winner_target, [])]
     if len(same_target) > 1:
         texts = {_normalized_of(v) for v in same_target}
         intervals = {
@@ -942,6 +960,29 @@ def version_at(
     if uncertainty == UncertaintyStatus.EXACT and unknown_candidates:
         uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
 
+    # H5: never let version_id string order silently choose between different
+    # texts recorded at the same system time.  The conflict remains visible in
+    # candidates, but no winner is asserted.
+    if conflict_status == ConflictStatus.CONFLICTING_SOURCES and same_target:
+        _max_recorded_at = max(v.transaction.recorded_at for v in same_target)
+        _recorded_tied = [
+            v for v in same_target if v.transaction.recorded_at == _max_recorded_at
+        ]
+        _known_starts_for_tie = [
+            v.legal_interval.start.value
+            for v in _recorded_tied
+            if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
+        ]
+        if _known_starts_for_tie:
+            _max_start_for_tie = max(_known_starts_for_tie)
+            _recorded_tied = [
+                v for v in _recorded_tied
+                if v.legal_interval.start.value == _max_start_for_tie
+            ]
+        _tied_texts = {_normalized_of(v) for v in _recorded_tied}
+        if len(_tied_texts) > 1:
+            winner = None  # type: ignore[assignment]
+
     return VersionSelection(
         version=winner,
         uncertainty=uncertainty,
@@ -953,7 +994,7 @@ def version_at(
         unknown_candidates=tuple(unknown_candidates),
         corrected_excluded=corrected_excluded,
         evidence_ids=tuple(sorted({e for v in candidates_out for e in v.evidence_ids})),
-        source_id=winner.source_id,
+        source_id=winner.source_id if winner is not None else None,
         reason="ok" if uncertainty == UncertaintyStatus.EXACT else uncertainty.value,
     )
 

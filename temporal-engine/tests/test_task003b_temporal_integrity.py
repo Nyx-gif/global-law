@@ -15,7 +15,8 @@ from temporal_engine.domain import (
     ProvisionVersion, TransactionInterval, UncertaintyStatus, ValidationStatus,
 )
 from temporal_engine.storage import SQLiteStorage
-from temporal_engine.temporal import provision_at
+from temporal_engine.domain import TemporalAxis
+from temporal_engine.temporal import provision_at, version_at
 
 SYNTHETIC = "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW"
 REC = datetime(2024, 6, 1, tzinfo=timezone.utc)
@@ -509,6 +510,35 @@ class H3H8H9HonestStatuses(unittest.TestCase):
         self.assertEqual(app.status, ExecutionStatus.INVALID)
         self.assertNotIn("p1@a1", {v.version_id for v in result.versions})
         self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
+
+
+class N1H5VersionSelection(unittest.TestCase):
+    def test_system_axis_without_legal_date_returns_latest_exact(self) -> None:
+        result = replay_amendments(
+            base_versions=[base()],
+            operations=[op("a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original"), op("a2", date(2022, 1, 1), "v2", recorded_at=T1, old_text="v1")],
+            provisions=prov(), recorded_at=T1,
+        )
+        sel = version_at(
+            result.versions, None, transaction_time=T1 + timedelta(days=1),
+            axis=TemporalAxis.SYSTEM_TRANSACTION_TIME, identifier="p1",
+        )
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(sel.conflict_status.value, "NONE")
+        self.assertEqual(sel.version.original_text, SYNTHETIC + " v2")
+
+    def test_same_recorded_conflicting_texts_do_not_pick_version_id_winner(self) -> None:
+        def hand_version(vid: str, text: str) -> ProvisionVersion:
+            return ProvisionVersion(
+                version_id=vid, provision_id="p1", original_text=text, normalized_text=text,
+                legal_interval=LegalInterval(start=LegalDate.known(date(2021, 1, 1)), end=LegalDate.not_applicable()),
+                transaction=TransactionInterval(recorded_at=T1), source_id="src", evidence_ids=("ev",),
+            )
+
+        versions = [hand_version("p1@a10", "TEN"), hand_version("p1@a2", "TWO")]
+        sel = provision_at(versions, "p1", date(2021, 6, 1), transaction_time=T1)
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.CONFLICTING_SOURCES)
+        self.assertIsNone(sel.version)
 
 
 if __name__ == "__main__":
