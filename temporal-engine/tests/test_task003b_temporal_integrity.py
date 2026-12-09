@@ -660,5 +660,60 @@ class H7PartialRepeal(unittest.TestCase):
         self.assertNotIn("alpha", result.provision("p1").original_text)
 
 
+class H1H2CommencementRetroactive(unittest.TestCase):
+    def test_delayed_commencement_text_not_in_force_until_delay_date(self) -> None:
+        ops = [
+            op("a1", date(2022, 1, 1), "delayed-new", recorded_at=T1, old_text="original"),
+            op(
+                "d1", date(2022, 1, 1), None, otype=AmendmentOperationType.DELAY_COMMENCEMENT,
+                recorded_at=T1, new_effective_date=date(2023, 1, 1),
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T1)
+        before = provision_at(result.versions, "p1", date(2022, 6, 1), transaction_time=T1)
+        after = provision_at(result.versions, "p1", date(2023, 6, 1), transaction_time=T1)
+        self.assertEqual(before.version.original_text, SYNTHETIC + " original")
+        self.assertEqual(after.version.original_text, SYNTHETIC + " delayed-new")
+
+    def test_conditional_commencement_does_not_apply_text(self) -> None:
+        conditional_delay = AmendmentOperation(
+            operation_id="d1", operation_type=AmendmentOperationType.DELAY_COMMENCEMENT, target_id="p1",
+            source_amendment_id="amd", evidence_id="ev", effective_date=LegalDate.known(date(2022, 1, 1)),
+            original_text_reference=None, resulting_text_reference=None,
+            new_effective_date=LegalDate(value=None, precision=DatePrecision.UNKNOWN, knowledge=DateKnowledge.CONDITIONAL, uncertainty="condition"),
+            validation_status=ValidationStatus.VALID, evidence_ids=("ev",), recorded_at=T1,
+        )
+        ops = [
+            op("a1", date(2022, 1, 1), "delayed-new", recorded_at=T1, old_text="original"),
+            conditional_delay,
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T1)
+        self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
+        app = next(a for a in result.applications if a.operation_id == "a1")
+        self.assertNotEqual(app.status, ExecutionStatus.APPLIED)
+
+    def test_retroactive_effect_with_other_amendments(self) -> None:
+        ops = [
+            op("a2021", date(2021, 1, 1), "amended-2021", recorded_at=T1),
+            op(
+                "retro", date(2023, 1, 1), "retroactive",
+                otype=AmendmentOperationType.RETROACTIVE_EFFECT, recorded_at=T1,
+                new_effective_date=date(2020, 6, 1),
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T1)
+        retro_apps = {a.operation_id: a.status for a in result.applications}
+        self.assertEqual(retro_apps["retro"], ExecutionStatus.APPLIED)
+        self.assertEqual(retro_apps["a2021"], ExecutionStatus.APPLIED)
+        self.assertEqual(
+            provision_at(result.versions, "p1", date(2020, 6, 15), transaction_time=T1).version.original_text,
+            "retroactive",
+        )
+        self.assertEqual(
+            provision_at(result.versions, "p1", date(2021, 6, 1), transaction_time=T1).version.original_text,
+            "amended-2021",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

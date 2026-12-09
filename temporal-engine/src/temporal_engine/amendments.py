@@ -1207,6 +1207,57 @@ def _legal_date_kind(d: LegalDate) -> CommencementStatus:
     return CommencementStatus.UNKNOWN_COMMENCEMENT
 
 
+def _commencement_gate(
+    target_id: str,
+    operations: Sequence[AmendmentOperation],
+    commencements: Sequence[CommencementEvent],
+) -> tuple[CommencementStatus | None, LegalDate | None]:
+    """Earliest/latest safe commencement gate for text operations on a target.
+
+    Only explicit commencement events and DELAY/SET operations for the target
+    participate.  A conditional/conflicting/unknown commencement date fails
+    closed (returned status, no date); with several known delay/set dates the
+    latest is the safe gate (text cannot commence before it).
+    """
+
+    known_dates: list[LegalDate] = []
+    bad_status: CommencementStatus | None = None
+
+    def _consider(d: LegalDate | None) -> None:
+        nonlocal bad_status
+        if d is None:
+            bad_status = CommencementStatus.UNKNOWN_COMMENCEMENT
+            return
+        kind = _legal_date_kind(d)
+        if kind == CommencementStatus.KNOWN_COMMENCED:
+            known_dates.append(d)
+            return
+        # Conflicting dominates conditional, which dominates unknown.
+        rank = {
+            CommencementStatus.UNKNOWN_COMMENCEMENT: 0,
+            CommencementStatus.CONDITIONAL: 1,
+            CommencementStatus.CONFLICTING: 2,
+        }
+        if kind in rank and (
+            bad_status is None or rank[kind] > rank.get(bad_status, -1)  # type: ignore[arg-type]
+        ):
+            bad_status = kind
+
+    for ev in commencements:
+        if ev.target_id == target_id:
+            _consider(None if ev.unknown_date else ev.commencement_date)
+    for op in operations:
+        if op.target_id == target_id and op.operation_type in _COMMENCEMENT_TYPES:
+            _consider(op.new_effective_date)
+
+    if bad_status is not None:
+        return bad_status, None
+    if known_dates:
+        chosen = max(known_dates, key=lambda d: d.value or date.min)
+        return CommencementStatus.KNOWN_COMMENCED, chosen
+    return None, None
+
+
 def commencement_of(
     target_id: str,
     *,
@@ -1856,8 +1907,52 @@ def replay_amendments(
     evidence_ids_seen: set[str] = set()
     missing_evidence: set[str] = set()
 
-    # order deterministically
-    ordered = order_operations(effective_ops)
+    # H1/H2: order by the legal date at which text actually takes effect.
+    # Delayed commencement moves text operations to their commencement date;
+    # retroactive operations order by their retroactive legal date, not by
+    # the later date on which they were enacted/recorded.
+    _commencement_gates: dict[str, tuple[CommencementStatus | None, LegalDate | None]] = {}
+    for _gate_op in effective_ops:
+        if _gate_op.target_id not in _commencement_gates:
+            _commencement_gates[_gate_op.target_id] = _commencement_gate(
+                _gate_op.target_id, effective_ops, commem_events
+            )
+
+    def _adjusted_legal_date(op: AmendmentOperation) -> LegalDate:
+        op_eff = effective_order_date(op)
+        if op.operation_type == AmendmentOperationType.RETROACTIVE_EFFECT:
+            nd = op.new_effective_date
+            if nd is not None and is_known(nd):
+                return nd
+            return op_eff
+        if op.operation_type in _COMMENCEMENT_TYPES:
+            nd = op.new_effective_date
+            if nd is not None and is_known(nd):
+                return nd
+            return op_eff
+        if op.operation_type in _TEXT_MUTATING:
+            gate_status, gate_date = _commencement_gates.get(op.target_id, (None, None))
+            if (
+                gate_status == CommencementStatus.KNOWN_COMMENCED
+                and gate_date is not None
+                and is_known(gate_date)
+                and is_known(op_eff)
+                and gate_date.value is not None
+                and op_eff.value is not None
+                and gate_date.value > op_eff.value
+            ):
+                return gate_date
+        return op_eff
+
+    def _adjusted_sort_key(op: AmendmentOperation) -> tuple:
+        d = _adjusted_legal_date(op)
+        if is_known(d) and d.value is not None:
+            return (0, d.value.toordinal(), op.legal_order, op.source_amendment_id, op.operation_id, op.operation_type.value, op.target_id)
+        return (1, 0, op.legal_order, op.source_amendment_id, op.operation_id, op.operation_type.value, op.target_id)
+
+    # order deterministically by adjusted legal effect
+    ordered = sorted(effective_ops, key=_adjusted_sort_key)
+    _commencement_recorded_targets: set[str] = set()
 
     def note_evidence(op: AmendmentOperation) -> tuple[tuple[str, ...], bool]:
         ids = _op_evidence(op)
@@ -1872,6 +1967,7 @@ def replay_amendments(
         op_type = op.operation_type
         target = op.target_id
         eff = effective_order_date(op)
+        apply_eff = _adjusted_legal_date(op)
         op_known_at = _operation_known_at(op, recorded_sys if _recorded_sys_explicit else None)
         op_recorded_at = op_known_at if op_known_at is not None else recorded_sys
         ev_ids, ev_verified = note_evidence(op)
@@ -1980,15 +2076,29 @@ def replay_amendments(
             )
             continue
 
+        # ---- H1: conditional/conflicting commencement gate fails closed
+        _gate_status, _gate_date = _commencement_gates.get(target, (None, None))
+        if op_type in _TEXT_MUTATING and _gate_status is not None and _gate_status != CommencementStatus.KNOWN_COMMENCED:
+            applications.append(
+                base_app(
+                    ExecutionStatus.UNRESOLVED,
+                    ValidationStatus.UNKNOWN,
+                    ConflictStatus.CONFLICTING_SOURCES if _gate_status == CommencementStatus.CONFLICTING else ConflictStatus.NONE,
+                    "commencement is conditional/conflicting/unknown; text operation not applied",
+                )
+            )
+            _mark_target(states, target, known_instruments, instruments_repealed, None, UncertaintyStatus.UNRESOLVED_AMENDMENT, op.operation_id, invalid=False, conflicted=False, known_provision_ids=known_provision_ids)
+            continue
+
         # ---- not yet effective at as_of_legal -> PENDING
-        assert eff.value is not None
-        if as_of_legal is not None and eff.value > as_of_legal:
+        assert apply_eff.value is not None
+        if as_of_legal is not None and apply_eff.value > as_of_legal:
             applications.append(
                 base_app(
                     ExecutionStatus.PENDING,
                     ValidationStatus.VALID,
                     ConflictStatus.NONE,
-                    f"effective {eff.value.isoformat()} after as_of_legal {as_of_legal.isoformat()}; not yet applied",
+                    f"effective {apply_eff.value.isoformat()} after as_of_legal {as_of_legal.isoformat()}; not yet applied",
                 )
             )
             continue
@@ -2002,6 +2112,11 @@ def replay_amendments(
             # still governs application, but we never claim commencement is known.
         else:
             comm_status = None
+        if _gate_status is not None and target not in _commencement_recorded_targets:
+            _commencement_recorded_targets.add(target)
+            _target_comm = record_commencement(target, op.source_amendment_id)
+            if comm_status is None:
+                comm_status = _target_comm.status
 
         # ---- insufficient evidence flag (never silently verified) -------
         if not ev_verified and evidence_index:
@@ -2072,7 +2187,7 @@ def replay_amendments(
             known_instruments,
             instruments_repealed,
             op_recorded_at,
-            eff,
+            apply_eff,
             renumbered,
             moved,
             scope_changes,
@@ -3212,8 +3327,16 @@ def _apply_operation(
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"scope modified to {op.new_scope!r}", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type in _COMMENCEMENT_TYPES:
-        # commencement-only; no text change.  Commencement recorded separately.
-        new_version = _close(st, op, recorded_sys, eff)
+        # Commencement-only: no text change.  The version boundary is the
+        # commencement date itself; an unknown/conflicting/conditional date
+        # fails closed instead of silently commencing at `eff`.
+        nd = op.new_effective_date
+        if nd is None or not is_known(nd):
+            if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
+                st.applied_operation_ids.pop()
+            _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+            return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.CONFLICTING_SOURCES if nd is not None and nd.knowledge == DateKnowledge.CONFLICTING else ConflictStatus.NONE, "commencement date unknown/conflicting/conditional; commencement not applied", applied_correction_ids=applied_correction_ids)]
+        new_version = _close(st, op, recorded_sys, nd)
         kind = "delay commencement" if op_type == AmendmentOperationType.DELAY_COMMENCEMENT else "set effective date"
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, kind, resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
