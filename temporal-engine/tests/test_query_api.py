@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 from temporal_engine.api import API_VERSION, AllowAllAuthorizationExtension, ApiService, AuthContext, Page, openapi_document
@@ -69,6 +70,15 @@ class QueryApiTests(unittest.TestCase):
         comparison = self.engine.compare("p1", "2021-01-01", "2023-01-01")
         self.assertTrue(comparison.text_changed)
         self.assertIn("revised", comparison.original_text_b or "")
+
+    def test_missing_registry_evidence_is_not_exact(self) -> None:
+        missing_evidence_version = replace(self.v1, evidence_ids=("missing-evidence",))
+        engine = TemporalQueryEngine(
+            versions=[missing_evidence_version],
+            evidence={"synthetic-evidence": self.evidence},
+        )
+        result = engine.retrieve_provision_as_of("p1", "2021-01-01")
+        self.assertEqual(result.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
 
     def test_unknown_propagates(self) -> None:
         result = self.engine.retrieve_provision_as_of("missing", "2024-01-01")

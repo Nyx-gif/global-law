@@ -198,6 +198,13 @@ class TemporalQueryEngine:
         elif version is not None and not version.evidence_ids and uncertainty == UncertaintyStatus.EXACT:
             # Evidence-less synthetic tests can be exact only if caller opts in; default engine is conservative.
             uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
+        elif (
+            version is not None
+            and self.evidence
+            and uncertainty == UncertaintyStatus.EXACT
+            and any(eid not in self.evidence for eid in version.evidence_ids)
+        ):
+            uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
         return QueryResult(
             provision_id=provision_id,
             legal_date=selection.legal_date,
