@@ -761,6 +761,50 @@ def apply_version_corrections(
             if _interval_contains(predecessor, candidate):
                 superseded_by_predecessor.add(candidate.version_id)
 
+    # Segment supersession: a known predecessor overlay representing a legal
+    # segment supersedes any earlier-recorded version wholly inside that
+    # segment (e.g. intermediate originals before a late commencement delay).
+    def _start_ordinal(v) -> int | None:
+        ld = v.legal_interval.start
+        if ld.knowledge in (DateKnowledge.BEFORE_RECORD, DateKnowledge.NOT_APPLICABLE):
+            return date.min.toordinal()
+        return ld.value.toordinal() if is_known(ld) and ld.value is not None else None
+
+    def _end_ordinal_exclusive(v) -> int | None:
+        ld = v.legal_interval.end
+        if ld.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return date.max.toordinal() + 1
+        if is_known(ld) and ld.value is not None:
+            return ld.value.toordinal() + (1 if v.legal_interval.end_inclusive else 0)
+        return None
+
+    for predecessor in versions:
+        if predecessor.version_id in causally_invalid:
+            continue
+        if "-predecessor" not in predecessor.version_id:
+            continue
+        if getattr(predecessor, "correction_of_version_id", None) is None:
+            continue
+        if not _known_at_or_open(predecessor, t):
+            continue
+        _p_start = _start_ordinal(predecessor)
+        _p_end = _end_ordinal_exclusive(predecessor)
+        if _p_start is None or _p_end is None:
+            continue
+        for candidate in versions:
+            if candidate.version_id == predecessor.version_id:
+                continue
+            if candidate.version_id in causally_invalid:
+                continue
+            if candidate.transaction.recorded_at > predecessor.transaction.recorded_at:
+                continue
+            _c_start = _start_ordinal(candidate)
+            _c_end = _end_ordinal_exclusive(candidate)
+            if _c_start is None or _c_end is None:
+                continue
+            if _c_start >= _p_start and _c_end <= _p_end:
+                superseded_by_predecessor.add(candidate.version_id)
+
     visible = [
         v for v in versions
         if v.version_id not in corrected

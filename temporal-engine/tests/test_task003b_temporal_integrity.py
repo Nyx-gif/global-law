@@ -733,6 +733,23 @@ class H1H2CommencementRetroactive(unittest.TestCase):
         )
         self.assertIn("delayed-new", as_of.provision("p1").original_text)
 
+    def test_late_delay_with_multiple_prior_ops_keeps_original_until_delay(self) -> None:
+        ops = [
+            op("a1", date(2022, 1, 1), "v1", recorded_at=T1, old_text="original"),
+            op("a2", date(2022, 6, 1), "v2", recorded_at=T1, old_text="v1"),
+            op(
+                "d1", date(2022, 1, 1), None, otype=AmendmentOperationType.DELAY_COMMENCEMENT,
+                recorded_at=T3, new_effective_date=date(2023, 1, 1),
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T3)
+        march = provision_at(result.versions, "p1", date(2022, 3, 1), transaction_time=T3)
+        july = provision_at(result.versions, "p1", date(2022, 7, 1), transaction_time=T3)
+        after = provision_at(result.versions, "p1", date(2023, 6, 1), transaction_time=T3)
+        self.assertEqual(march.version.original_text, SYNTHETIC + " original")
+        self.assertEqual(july.version.original_text, SYNTHETIC + " original")
+        self.assertEqual(after.version.original_text, SYNTHETIC + " v2")
+
     def test_conditional_commencement_does_not_apply_text(self) -> None:
         conditional_delay = AmendmentOperation(
             operation_id="d1", operation_type=AmendmentOperationType.DELAY_COMMENCEMENT, target_id="p1",

@@ -2275,6 +2275,29 @@ def replay_amendments(
             if _candidate_idx == 0:
                 continue
             _pred = _originals[_candidate_idx - 1]
+            # Multi-op late delay: the predecessor segment must extend from
+            # before the first version affected by the delay, not merely from
+            # the immediate predecessor of the latest candidate.  Segment
+            # supersession in temporal.apply_version_corrections then hides
+            # intermediate originals inside the extended predecessor segment.
+            _delay_eff = _delay_op.effective_date
+            if is_known(_delay_eff) and _delay_eff.value is not None:
+                _affected = [
+                    v for v in _originals
+                    if is_known(v.legal_interval.start)
+                    and v.legal_interval.start.value is not None
+                    and v.legal_interval.start.value >= _delay_eff.value
+                    and v.legal_interval.start.value < _delay_nd.value
+                ]
+                if _affected:
+                    _first_affected = min(
+                        _affected,
+                        key=lambda v: (v.legal_interval.start.value or date.min, v.version_id),
+                    )
+                    _first_idx = _originals.index(_first_affected)
+                    if _first_idx == 0:
+                        continue
+                    _pred = _originals[_first_idx - 1]
             if not (
                 is_known(_pred.legal_interval.start)
                 and _pred.legal_interval.start.value is not None
