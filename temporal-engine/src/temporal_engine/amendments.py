@@ -482,6 +482,37 @@ def _operation_recorded_at(op: AmendmentOperation, fallback: datetime) -> dateti
     return fallback
 
 
+def _operation_known_at(op: AmendmentOperation, fallback: datetime | None) -> datetime | None:
+    """Recorded time usable for filtering, or ``None`` when unknown.
+
+    ``fallback`` is only a known time when replay was given an explicit
+    ``recorded_at``/``transaction_time``.  Deriving the fallback from an
+    ``as_of_transaction`` cutoff would make filtering vacuous for legacy
+    operations whose recorded time is unknown.
+    """
+
+    recorded = getattr(op, "recorded_at", None)
+    if recorded is not None:
+        return ensure_system_time(recorded, "operation.recorded_at")
+    return fallback
+
+
+def _operation_dedup_key(op: AmendmentOperation) -> tuple:
+    """Total, input-order-independent key for duplicate operation ids."""
+
+    payload_items = tuple(sorted((op.payload or {}).items()))
+    try:
+        normalized = replace(op, payload=dict(payload_items))
+        content_key = repr(dataclasses.astuple(normalized))
+    except Exception:
+        content_key = repr(payload_items)
+    return (
+        operation_sort_key(op),
+        _operation_recorded_at(op, REPLAY_EPOCH),
+        content_key,
+    )
+
+
 def _corrected_text(
     effective_op: AmendmentOperation,
     prior_text: str,
@@ -613,7 +644,7 @@ def apply_corrections(operations: Sequence[AmendmentOperation]) -> CorrectionRes
     seen_ids: dict[str, AmendmentOperation] = {}
     duplicate_conflicts: list[Conflict] = []
     unique_ops: list[AmendmentOperation] = []
-    for op in sorted(ops, key=operation_sort_key):
+    for op in sorted(ops, key=_operation_dedup_key):
         if op.operation_id in seen_ids:
             duplicate_conflicts.append(
                 Conflict(
@@ -1492,6 +1523,7 @@ def _close_and_append_version(
     repeal_text: str | None = None,
     version_suffix: str = "",
     correction_of_version_id: str | None = None,
+    exact_recorded_at: bool = False,
 ) -> ProvisionVersion:
     """Close current version (immutable copy) and append reconstructed version."""
 
@@ -1499,8 +1531,11 @@ def _close_and_append_version(
     rec = recorded_at
     if state.chain:
         prev = state.chain[-1]
-        # superseded_at must not precede recorded_at
-        rec = max(recorded_at, prev.transaction.recorded_at)
+        # Fallback replay times are clamped to the previous legal version so a
+        # default epoch cannot make a version precede its baseline.  An
+        # operation's explicit recorded time is stamped faithfully instead;
+        # transaction-time filtering, not clamping, decides visibility.
+        rec = recorded_at if exact_recorded_at else max(recorded_at, prev.transaction.recorded_at)
         # C1: appending a new *legal-period* version must NOT transaction-close
         # `prev`; preserve its transaction interval so intermediate states remain
         # reconstructable on system time. Close only the LEGAL interval end.
@@ -1578,6 +1613,7 @@ def replay_amendments(
     else:
         as_of_t = None
     rec_sys = recorded_at if recorded_at is not None else transaction_time
+    _recorded_sys_explicit = rec_sys is not None
     if rec_sys is not None:
         recorded_sys = ensure_system_time(rec_sys, "recorded_at")
     elif as_of_t is not None:
@@ -1710,7 +1746,7 @@ def replay_amendments(
     # the pre-correction system belief at earlier transaction times.
     unique_input_ops: list[AmendmentOperation] = []
     _seen_input_ids: set[str] = set()
-    for _op in sorted(all_input_ops, key=operation_sort_key):
+    for _op in sorted(all_input_ops, key=_operation_dedup_key):
         if _op.operation_id in _seen_input_ids:
             continue
         _seen_input_ids.add(_op.operation_id)
@@ -1731,7 +1767,10 @@ def replay_amendments(
     for c in correction_resolution.corrections:
         _corr_op = original_ops_by_id.get(c.correction_operation_id)
         if _corr_op is not None and as_of_t is not None:
-            if _operation_recorded_at(_corr_op, recorded_sys) > as_of_t:
+            _corr_known_at = _operation_known_at(
+                _corr_op, recorded_sys if _recorded_sys_explicit else None
+            )
+            if _corr_known_at is None or _corr_known_at > as_of_t:
                 continue
         corrections_by_target.setdefault(c.corrects_operation_id, []).append(c.correction_operation_id)
     for k in corrections_by_target:
@@ -1796,7 +1835,8 @@ def replay_amendments(
         op_type = op.operation_type
         target = op.target_id
         eff = effective_order_date(op)
-        op_recorded_at = _operation_recorded_at(op, recorded_sys)
+        op_known_at = _operation_known_at(op, recorded_sys if _recorded_sys_explicit else None)
+        op_recorded_at = op_known_at if op_known_at is not None else recorded_sys
         ev_ids, ev_verified = note_evidence(op)
 
         issues = list(
@@ -1857,13 +1897,13 @@ def replay_amendments(
             continue
 
         # ---- not yet recorded at as_of_transaction -> PENDING
-        if as_of_t is not None and op_recorded_at > as_of_t:
+        if as_of_t is not None and (op_known_at is None or op_known_at > as_of_t):
             applications.append(
                 base_app(
                     ExecutionStatus.PENDING,
                     ValidationStatus.VALID,
                     ConflictStatus.NONE,
-                    "recorded after as_of_transaction; operation not yet known to the system",
+                    "recorded time unknown or after as_of_transaction; operation not yet known to the system",
                 )
             )
             continue
@@ -1968,6 +2008,7 @@ def replay_amendments(
             base_app,
             corrections_by_target,
             conflicts,
+            exact_recorded_at=getattr(op, "recorded_at", None) is not None,
         )
         applications.extend(applied)
 
@@ -1983,16 +2024,41 @@ def replay_amendments(
     for _conflict in conflicts:
         if _conflict.kind == "CORRECTION_CYCLE":
             _cycle_correction_ids.update(_conflict.operation_ids)
+    _duplicate_correction_ids: set[str] = set()
+    for _conflict in conflicts:
+        if _conflict.kind == "DUPLICATE_OPERATION_ID":
+            _duplicate_correction_ids.update(_conflict.operation_ids)
     _correction_overlay_by_id: dict[str, ProvisionVersion] = {}
     _correction_context: dict[str, tuple[AmendmentOperation, str, AmendmentOperation]] = {}
-    _correction_ops = sorted(
-        [op for op in unique_input_ops if op.operation_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT],
-        key=lambda c: (_operation_recorded_at(c, recorded_sys), operation_sort_key(c), c.corrects_operation_id or "", c.operation_id),
-    )
+    # Process corrections topologically by their corrects_operation_id links so
+    # equal-timestamp chains do not depend on alphabetical operation ids.  The
+    # recorded-time causality check below still rejects a correction that was
+    # recorded before the version it tries to correct.
+    _pending_corrections = [
+        op for op in unique_input_ops
+        if op.operation_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT
+    ]
+    _correction_ops: list[AmendmentOperation] = []
+    while _pending_corrections:
+        _pending_ids = {c.operation_id for c in _pending_corrections}
+        _ready = [c for c in _pending_corrections if c.corrects_operation_id not in _pending_ids]
+        _pool = _ready or _pending_corrections
+        _chosen = min(
+            _pool,
+            key=lambda c: (
+                _operation_recorded_at(c, recorded_sys),
+                operation_sort_key(c),
+                c.corrects_operation_id or "",
+                c.operation_id,
+            ),
+        )
+        _correction_ops.append(_chosen)
+        _pending_corrections.remove(_chosen)
     for corr in _correction_ops:
         if corr.operation_id in _invalid_correction_ids or corr.operation_id in _cycle_correction_ids:
             continue
-        corr_recorded_at = _operation_recorded_at(corr, recorded_sys)
+        corr_known_at = _operation_known_at(corr, recorded_sys if _recorded_sys_explicit else None)
+        corr_recorded_at = corr_known_at if corr_known_at is not None else recorded_sys
         corr_ev_ids, corr_ev_verified = note_evidence(corr)
 
         def _corr_application(status, validation, conflict_status, reason, *, resulting_version_id=None, prior_version_id=None):
@@ -2018,13 +2084,24 @@ def replay_amendments(
                 new_text=corr.new_text,
             )
 
-        if as_of_t is not None and corr_recorded_at > as_of_t:
+        if corr.operation_id in _duplicate_correction_ids:
+            applications.append(
+                _corr_application(
+                    ExecutionStatus.CONFLICT,
+                    ValidationStatus.NEEDS_OWNER_REVIEW,
+                    ConflictStatus.CONFLICTING_SOURCES,
+                    "duplicate correction operation_id; correction not applied",
+                )
+            )
+            continue
+
+        if as_of_t is not None and (corr_known_at is None or corr_known_at > as_of_t):
             applications.append(
                 _corr_application(
                     ExecutionStatus.PENDING,
                     ValidationStatus.VALID,
                     ConflictStatus.NONE,
-                    "correction recorded after as_of_transaction; not yet known to the system",
+                    "correction recorded time unknown or after as_of_transaction; not yet known to the system",
                 )
             )
             continue
@@ -2040,6 +2117,7 @@ def replay_amendments(
             _merged_corr, _changed, _before, _after = _merge_correction(_prev_corr_op, corr)
             _effective_text_op = _merged_corr
             _effective_type = _base_op.operation_type
+            _merged_effective_date = _merged_corr.effective_date
             _next_context_op = _merged_corr
         else:
             _base_op = original_ops_by_id.get(_target_id)
@@ -2091,6 +2169,42 @@ def replay_amendments(
             _merged_effective_date = _merged_base.effective_date
             _next_context_op = corr
 
+        if corr_recorded_at < _target_version.transaction.recorded_at:
+            applications.append(
+                _corr_application(
+                    ExecutionStatus.UNRESOLVED,
+                    ValidationStatus.UNKNOWN,
+                    ConflictStatus.CONFLICTING_SOURCES,
+                    "correction recorded before its target version was known; correction not applied",
+                    prior_version_id=_target_version.version_id,
+                )
+            )
+            continue
+
+        _unsupported_fields = {str(f).split(".")[0] for f in _changed}
+        _supported_correction_types = {
+            AmendmentOperationType.REPLACE_TEXT,
+            AmendmentOperationType.INSERT_TEXT,
+            AmendmentOperationType.DELETE_TEXT,
+            AmendmentOperationType.RETROACTIVE_EFFECT,
+            AmendmentOperationType.REPEAL_PROVISION,
+        }
+        if (
+            _unsupported_fields & {"new_provision_number", "new_container", "new_scope", "target_id"}
+            or _effective_type not in _supported_correction_types
+            or _effective_text_op.target_id != _base_op.target_id
+        ):
+            applications.append(
+                _corr_application(
+                    ExecutionStatus.UNRESOLVED,
+                    ValidationStatus.UNKNOWN,
+                    ConflictStatus.NONE,
+                    "correction changes fields this replay cannot represent append-only; correction not applied",
+                    prior_version_id=_target_version.version_id,
+                )
+            )
+            continue
+
         _corrected_value = _corrected_text(
             _effective_text_op,
             _prior_text,
@@ -2108,6 +2222,31 @@ def replay_amendments(
                 )
             )
             continue
+
+        _overlay_state = states[_target_version.provision_id]
+        _chain_by_id = {v.version_id: v for v in _overlay_state.chain}
+        _root_version = _target_version
+        _seen_root_ids: set[str] = set()
+        while (
+            _root_version.correction_of_version_id is not None
+            and _root_version.correction_of_version_id in _chain_by_id
+            and _root_version.version_id not in _seen_root_ids
+        ):
+            _seen_root_ids.add(_root_version.version_id)
+            _root_version = _chain_by_id[_root_version.correction_of_version_id]
+        _original_versions = [v for v in _overlay_state.chain if v.correction_of_version_id is None]
+        _root_idx = next(
+            (i for i, v in enumerate(_original_versions) if v.version_id == _root_version.version_id),
+            None,
+        )
+        _predecessor_version = (
+            _original_versions[_root_idx - 1]
+            if _root_idx is not None and _root_idx > 0
+            else None
+        )
+        _has_downstream_original = bool(
+            _root_idx is not None and _root_idx + 1 < len(_original_versions)
+        )
 
         _overlay_interval = _target_version.legal_interval
         if (
@@ -2133,12 +2272,51 @@ def replay_amendments(
                     )
                 )
                 continue
+            if _overlay_interval != _target_version.legal_interval:
+                _new_start = _merged_effective_date
+                _target_end = _target_version.legal_interval.end
+                _invalid_corrected_interval = False
+                if (
+                    _new_start is not None
+                    and is_known(_new_start)
+                    and _new_start.value is not None
+                    and is_known(_target_end)
+                    and _target_end.value is not None
+                    and _new_start.value >= _target_end.value
+                ):
+                    _invalid_corrected_interval = True
+                if (
+                    _predecessor_version is not None
+                    and _new_start is not None
+                    and is_known(_new_start)
+                    and _new_start.value is not None
+                    and is_known(_predecessor_version.legal_interval.start)
+                    and _predecessor_version.legal_interval.start.value is not None
+                    and _new_start.value < _predecessor_version.legal_interval.start.value
+                ):
+                    _invalid_corrected_interval = True
+                if _new_start is not None and _predecessor_version is None and is_known(_new_start) and _new_start.value is not None and is_known(_target_version.legal_interval.start) and _target_version.legal_interval.start.value is not None and _new_start.value > _target_version.legal_interval.start.value:
+                    _invalid_corrected_interval = True
+                if _invalid_corrected_interval:
+                    applications.append(
+                        _corr_application(
+                            ExecutionStatus.UNRESOLVED,
+                            ValidationStatus.UNKNOWN,
+                            ConflictStatus.CONFLICTING_SOURCES,
+                            "corrected legal interval would leave a gap or overlap its predecessor; correction not applied",
+                            prior_version_id=_target_version.version_id,
+                        )
+                    )
+                    continue
 
         _overlay_repealed = _target_version.repealed
         _overlay_repeal_text = _target_version.repeal_text
         if _effective_type == AmendmentOperationType.REPEAL_PROVISION and not _is_partial(_effective_text_op):
             _overlay_repealed = True
             _overlay_repeal_text = _effective_text_op.repeal_text
+        elif _effective_type != AmendmentOperationType.REPEAL_PROVISION:
+            _overlay_repealed = False
+            _overlay_repeal_text = None
 
         if (
             _corrected_value == _target_version.original_text
@@ -2146,7 +2324,41 @@ def replay_amendments(
             and _overlay_repealed == _target_version.repealed
             and _overlay_repeal_text == _target_version.repeal_text
         ):
+            _correction_overlay_by_id[corr.operation_id] = _target_version
+            _correction_context[corr.operation_id] = (_base_op, _prior_text, _next_context_op)
+            if corr.operation_id not in _overlay_state.correction_operation_ids:
+                _overlay_state.correction_operation_ids.append(corr.operation_id)
+            if evidence_index and not corr_ev_verified:
+                _bump(_overlay_state, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+            applications.append(
+                _corr_application(
+                    ExecutionStatus.APPLIED,
+                    ValidationStatus.VALID if corr_ev_verified else ValidationStatus.UNKNOWN,
+                    ConflictStatus.NONE,
+                    "correction recorded; no resulting legal/text change; original version retained",
+                    resulting_version_id=_target_version.version_id,
+                    prior_version_id=_target_version.version_id,
+                )
+            )
             continue
+
+        if _overlay_interval != _target_version.legal_interval and _predecessor_version is not None and _merged_effective_date is not None:
+            _predecessor_overlay = replace(
+                _predecessor_version,
+                version_id=f"{_predecessor_version.provision_id}@{corr.operation_id}-predecessor",
+                legal_interval=LegalInterval(
+                    start=_predecessor_version.legal_interval.start,
+                    end=_merged_effective_date,
+                    start_inclusive=_predecessor_version.legal_interval.start_inclusive,
+                    end_inclusive=False,
+                ),
+                transaction=TransactionInterval(recorded_at=corr_recorded_at),
+                source_id=corr.source_amendment_id or _predecessor_version.source_id,
+                evidence_ids=tuple(sorted(set(_predecessor_version.evidence_ids) | set(corr_ev_ids))),
+                correction_of_version_id=_predecessor_version.version_id,
+            )
+            if not any(v.version_id == _predecessor_overlay.version_id for v in _overlay_state.chain):
+                _overlay_state.chain.append(_predecessor_overlay)
 
         _overlay = replace(
             _target_version,
@@ -2161,7 +2373,7 @@ def replay_amendments(
             repealed=_overlay_repealed,
             repeal_text=_overlay_repeal_text,
         )
-        _state = states[_target_version.provision_id]
+        _state = _overlay_state
         if any(v.version_id == _overlay.version_id for v in _state.chain):
             continue
         _state.chain.append(_overlay)
@@ -2169,7 +2381,31 @@ def replay_amendments(
         _correction_context[corr.operation_id] = (_base_op, _prior_text, _next_context_op)
         if corr.operation_id not in _state.correction_operation_ids:
             _state.correction_operation_ids.append(corr.operation_id)
-        if _state.current_version_id == _target_version.version_id:
+        if evidence_index and not corr_ev_verified:
+            _bump(_state, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+        if _has_downstream_original:
+            _bump(_state, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        if any(
+            _conflict.kind == "CONTRADICTORY_CORRECTIONS" and corr.operation_id in _conflict.operation_ids
+            for _conflict in conflicts
+        ):
+            _bump(_state, UncertaintyStatus.CONFLICTING_SOURCES)
+        _current_after_append = {v.version_id: v for v in _state.chain}
+
+        def _root_id_for(version_id: str) -> str:
+            _seen: set[str] = set()
+            _cur = _current_after_append.get(version_id)
+            while (
+                _cur is not None
+                and _cur.correction_of_version_id is not None
+                and _cur.correction_of_version_id in _current_after_append
+                and _cur.version_id not in _seen
+            ):
+                _seen.add(_cur.version_id)
+                _cur = _current_after_append[_cur.correction_of_version_id]
+            return _cur.version_id if _cur is not None else version_id
+
+        if _root_id_for(_state.current_version_id) == _root_id_for(_target_version.version_id):
             _state.original_text = _corrected_value
             _state.normalized_text = normalize_text(_corrected_value)
             _state.current_version_id = _overlay.version_id
@@ -2259,7 +2495,30 @@ def replay_amendments(
             )
         )
 
-    all_versions.sort(key=lambda v: (v.provision_id, v.transaction.recorded_at, v.version_id))
+    _all_versions_by_id = {v.version_id: v for v in all_versions}
+
+    def _correction_depth(version: ProvisionVersion) -> int:
+        depth = 0
+        seen: set[str] = set()
+        cur = version
+        while (
+            cur.correction_of_version_id is not None
+            and cur.correction_of_version_id in _all_versions_by_id
+            and cur.version_id not in seen
+        ):
+            seen.add(cur.version_id)
+            depth += 1
+            cur = _all_versions_by_id[cur.correction_of_version_id]
+        return depth
+
+    all_versions.sort(
+        key=lambda v: (
+            v.provision_id,
+            v.transaction.recorded_at,
+            _correction_depth(v),
+            v.version_id,
+        )
+    )
 
     # evidence output: resolved registry entries used + everything provided, sorted
     evidence_out = tuple(sorted(evidence, key=lambda e: e.evidence_id))
@@ -2418,8 +2677,13 @@ def _apply_operation(
     base_app,
     corrections_by_target: dict[str, list[str]],
     conflicts_sink: list | None = None,
+    exact_recorded_at: bool = False,
 ) -> list[OperationApplication]:
     """Apply a validated, non-conflicting operation.  Returns applications."""
+
+    def _close(*args, **kwargs):
+        kwargs.setdefault("exact_recorded_at", exact_recorded_at)
+        return _close_and_append_version(*args, **kwargs)
 
     op_type = op.operation_type
     target = op.target_id
@@ -2435,7 +2699,7 @@ def _apply_operation(
             if st.instrument_id == target or pid == target:
                 partial = _is_partial(op)
                 if not partial:
-                    new_version = _close_and_append_version(st, op, recorded_sys, eff, repealed=True, repeal_text=op.repeal_text)
+                    new_version = _close(st, op, recorded_sys, eff, repealed=True, repeal_text=op.repeal_text)
                     st.repealed = True
                     st.repeal_text = op.repeal_text
                     st.repeal_date = eff
@@ -2513,7 +2777,7 @@ def _apply_operation(
             new_text = old.replace(op.old_text, op.new_text or "")
         else:
             new_text = op.new_text or ""
-        new_version = _close_and_append_version(st, op, recorded_sys, eff, original_text=new_text)
+        new_version = _close(st, op, recorded_sys, eff, original_text=new_text)
         st.original_text = new_text
         st.normalized_text = normalize_text(new_text)
         app = base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, "replace text applied", resulting_version_id=new_version.version_id, prior_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)
@@ -2534,7 +2798,7 @@ def _apply_operation(
             new_text = old + insert
         else:
             new_text = old + insert
-        new_version = _close_and_append_version(st, op, recorded_sys, eff, original_text=new_text)
+        new_version = _close(st, op, recorded_sys, eff, original_text=new_text)
         st.original_text = new_text
         st.normalized_text = normalize_text(new_text)
         app = base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, "insert text applied", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)
@@ -2565,7 +2829,7 @@ def _apply_operation(
             new_text = old.replace(op.delete_text, "")
         else:
             new_text = ""  # delete whole text content (not a provision repeal)
-        new_version = _close_and_append_version(st, op, recorded_sys, eff, original_text=new_text)
+        new_version = _close(st, op, recorded_sys, eff, original_text=new_text)
         st.original_text = new_text
         st.normalized_text = normalize_text(new_text)
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, "delete text applied", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
@@ -2601,7 +2865,7 @@ def _apply_operation(
             new_text = st.original_text
         effective_retro = op.new_effective_date if (op.new_effective_date and is_known(op.new_effective_date)) else eff
         try:
-            new_version = _close_and_append_version(st, op, recorded_sys, effective_retro, original_text=new_text)
+            new_version = _close(st, op, recorded_sys, effective_retro, original_text=new_text)
         except ValueError:
             # R1: retroactive reconstruction would create an inverted interval;
             # fail closed as UNRESOLVED, never crash replay / silently invert.
@@ -2621,10 +2885,10 @@ def _apply_operation(
             st.partial_repeal = True
             _bump(st, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
             _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
-            new_version = _close_and_append_version(st, op, recorded_sys, eff, repeal_text=op.repeal_text or op.payload.get("affected_text_reference") if op.payload else op.repeal_text)
+            new_version = _close(st, op, recorded_sys, eff, repeal_text=op.repeal_text or op.payload.get("affected_text_reference") if op.payload else op.repeal_text)
             # partial repeal: provision not fully repealed; resulting text not silently dropped
             return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "partial repeal; resulting text not fully reconstructable from evidence; flagged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
-        new_version = _close_and_append_version(st, op, recorded_sys, eff, repealed=True, repeal_text=op.repeal_text)
+        new_version = _close(st, op, recorded_sys, eff, repealed=True, repeal_text=op.repeal_text)
         st.repealed = True
         st.repeal_text = op.repeal_text
         st.repeal_date = eff
@@ -2635,7 +2899,7 @@ def _apply_operation(
         st.provision_number = op.new_provision_number
         if op.new_provision_number:
             renumbered[target] = op.new_provision_number
-        new_version = _close_and_append_version(st, op, recorded_sys, eff)
+        new_version = _close(st, op, recorded_sys, eff)
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"renumbered {old_number!r} -> {op.new_provision_number!r}; stable provision_id unchanged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.MOVE_PROVISION:
@@ -2644,18 +2908,18 @@ def _apply_operation(
             moved[target] = op.new_container
         if op.new_scope is not None:
             st.scope = op.new_scope
-        new_version = _close_and_append_version(st, op, recorded_sys, eff)
+        new_version = _close(st, op, recorded_sys, eff)
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"moved to container {st.container!r}; stable provision_id unchanged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.MODIFY_SCOPE:
         st.scope = op.new_scope
         scope_changes[target] = op.new_scope or ""
-        new_version = _close_and_append_version(st, op, recorded_sys, eff)
+        new_version = _close(st, op, recorded_sys, eff)
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"scope modified to {op.new_scope!r}", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type in _COMMENCEMENT_TYPES:
         # commencement-only; no text change.  Commencement recorded separately.
-        new_version = _close_and_append_version(st, op, recorded_sys, eff)
+        new_version = _close(st, op, recorded_sys, eff)
         kind = "delay commencement" if op_type == AmendmentOperationType.DELAY_COMMENCEMENT else "set effective date"
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, kind, resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
@@ -2710,7 +2974,15 @@ def apply_operation(
     :func:`replay_amendments`.
     """
 
-    recorded_sys = REPLAY_EPOCH if recorded_at is None else ensure_system_time(recorded_at, "recorded_at")
+    if recorded_at is not None:
+        recorded_sys = ensure_system_time(recorded_at, "recorded_at")
+        _exact_recorded_at = True
+    elif getattr(op, "recorded_at", None) is not None:
+        recorded_sys = ensure_system_time(op.recorded_at, "operation.recorded_at")
+        _exact_recorded_at = True
+    else:
+        recorded_sys = REPLAY_EPOCH
+        _exact_recorded_at = False
     pid = provision.provision_id
     st = _ProvisionState(
         provision_id=pid,
@@ -2792,6 +3064,7 @@ def apply_operation(
         base_app,
         {},
         None,
+        exact_recorded_at=_exact_recorded_at,
     )
     app = results[0] if results else base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.NONE, "no application")
     resulting = st.chain[-1] if len(st.chain) > 1 else None

@@ -653,15 +653,24 @@ def apply_version_corrections(
     """
 
     t = None if transaction_time is None else ensure_system_time(transaction_time)
+    by_id = {v.version_id: v for v in versions}
     corrected: dict[str, str] = {}
+    causally_invalid: set[str] = set()
     for v in versions:
         target = getattr(v, "correction_of_version_id", None)
         if target is None:
             continue
+        target_version = by_id.get(target)
+        if target_version is not None and v.transaction.recorded_at < target_version.transaction.recorded_at:
+            causally_invalid.add(v.version_id)
+            continue
         if not _known_at_or_open(v, t):
             continue
         corrected[target] = v.version_id
-    visible = [v for v in versions if v.version_id not in corrected]
+    visible = [
+        v for v in versions
+        if v.version_id not in corrected and v.version_id not in causally_invalid
+    ]
     visible.sort(key=_version_transaction_key)
     return tuple(visible), tuple(sorted(corrected))
 
@@ -731,6 +740,7 @@ def version_at(
         as_of = legal_date
 
     # Correction-aware filtering on system time.
+    _pre_correction_by_id = {v.version_id: v for v in seq}
     seq, corrected_excluded = apply_version_corrections(seq, t)
 
     # System-time filtering.
@@ -845,6 +855,16 @@ def version_at(
         if len(texts) > 1 or len(intervals) > 1:
             conflict_status = ConflictStatus.CONFLICTING_SOURCES
             uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+    # TASK_003B C2/F8: a downstream version derived from a predecessor that a
+    # known correction supersedes is not fully reconstructable from the
+    # corrected predecessor, even though the downstream version itself is the
+    # latest legal candidate.
+    if uncertainty == UncertaintyStatus.EXACT and corrected_excluded and getattr(winner, "correction_of_version_id", None) is None:
+        for _excluded_id in corrected_excluded:
+            _excluded = _pre_correction_by_id.get(_excluded_id)
+            if _excluded is not None and _excluded.legal_interval.end == winner.legal_interval.start:
+                uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
+                break
     if uncertainty == UncertaintyStatus.EXACT and unknown_candidates:
         uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
 

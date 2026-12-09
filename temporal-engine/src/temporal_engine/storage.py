@@ -210,6 +210,18 @@ class SQLiteStorage:
             ).fetchall()
         }
         if "amendment_operations" in tables:
+            _expected_tables = {
+                "schema_migrations", "jurisdictions", "sources", "evidence",
+                "legal_instruments", "legal_provisions", "instrument_versions",
+                "provision_versions", "amendment_instruments", "amendment_operations",
+                "repeal_events", "commencement_events", "transitional_provisions",
+                "legal_citations", "audit_records",
+            }
+            _missing_tables = sorted(_expected_tables - tables)
+            if _missing_tables:
+                raise ValueError(
+                    "partial temporal database; missing tables: " + ", ".join(_missing_tables)
+                )
             # Reopening an existing database must not re-run CREATE TABLE.  Add
             # the TASK_003B operation recorded-time column when an older DB
             # predates it; fresh DBs receive it from the schema directly.
