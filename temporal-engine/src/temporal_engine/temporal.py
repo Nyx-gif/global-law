@@ -405,13 +405,48 @@ def _ordering_key(value: LegalDate) -> tuple[int, int] | None:
     return None
 
 
+def _legal_date_range(value: LegalDate) -> tuple[date, date] | None:
+    if not is_known(value) or value.value is None:
+        return None
+    if value.precision == DatePrecision.YEAR:
+        return (date(value.value.year, 1, 1), date(value.value.year + 1, 1, 1))
+    if value.precision == DatePrecision.MONTH:
+        low = date(value.value.year, value.value.month, 1)
+        high = (
+            date(value.value.year + 1, 1, 1)
+            if value.value.month == 12
+            else date(value.value.year, value.value.month + 1, 1)
+        )
+        return (low, high)
+    return None
+
+
 def compare_legal_dates(a: LegalDate, b: LegalDate) -> int | None:
     """Compare two legal dates.
 
     Returns ``-1``/``0``/``1``, or ``None`` when ordering cannot be decided
     because either date is unknown / not applicable / conflicting /
     conditional.  Unknown is never silently treated as earliest or latest.
+    Coarse month/year dates compare only when their possible ranges are
+    disjoint; overlapping coarse ranges are indeterminate.
     """
+
+    if is_known(a) and is_known(b) and (
+        a.precision != DatePrecision.DAY or b.precision != DatePrecision.DAY
+    ):
+        def _range(v: LegalDate) -> tuple[date, date]:
+            possible = _legal_date_range(v)
+            if possible is not None:
+                return possible
+            assert v.value is not None
+            return (v.value, date.fromordinal(v.value.toordinal() + 1))
+
+        range_a, range_b = _range(a), _range(b)
+        if range_a[1] <= range_b[0]:
+            return -1
+        if range_b[1] <= range_a[0]:
+            return 1
+        return None
 
     ka = _ordering_key(a)
     kb = _ordering_key(b)

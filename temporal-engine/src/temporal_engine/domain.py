@@ -259,6 +259,47 @@ class LegalInterval:
                 f"inverted legal interval: start {self.start.value} > end {self.end.value}"
             )
 
+    @staticmethod
+    def _possible_range(value: LegalDate) -> tuple[date, date] | None:
+        """Possible calendar range ``[low, high)`` for a coarse known date."""
+
+        if value.value is None:
+            return None
+        if value.precision == DatePrecision.YEAR:
+            return (date(value.value.year, 1, 1), date(value.value.year + 1, 1, 1))
+        if value.precision == DatePrecision.MONTH:
+            low = date(value.value.year, value.value.month, 1)
+            if value.value.month == 12:
+                high = date(value.value.year + 1, 1, 1)
+            else:
+                high = date(value.value.year, value.value.month + 1, 1)
+            return (low, high)
+        return None
+
+    def _start_ok(self, as_of: date) -> bool | None:
+        assert self.start.value is not None
+        possible = self._possible_range(self.start)
+        if possible is not None:
+            low, high = possible
+            if as_of < low:
+                return False
+            if as_of >= high:
+                return True
+            return None
+        return as_of >= self.start.value if self.start_inclusive else as_of > self.start.value
+
+    def _end_ok(self, as_of: date) -> bool | None:
+        assert self.end.value is not None
+        possible = self._possible_range(self.end)
+        if possible is not None:
+            low, high = possible
+            if as_of < low:
+                return True
+            if as_of >= high:
+                return False
+            return None
+        return as_of <= self.end.value if self.end_inclusive else as_of < self.end.value
+
     def contains(self, as_of: date) -> bool | None:
         # OD-TIME-006: CONFLICTING / CONDITIONAL are never treated as known;
         # unknown boundaries make membership indeterminate, not False/True.
@@ -279,14 +320,18 @@ class LegalInterval:
         elif self.start.value is None:
             return None
         else:
-            start_ok = as_of >= self.start.value if self.start_inclusive else as_of > self.start.value
+            start_ok = self._start_ok(as_of)
         if self.end.knowledge == DateKnowledge.NOT_APPLICABLE:
             end_ok = True
         elif self.end.value is None:
             return None
         else:
-            end_ok = as_of <= self.end.value if self.end_inclusive else as_of < self.end.value
-        return bool(start_ok and end_ok)
+            end_ok = self._end_ok(as_of)
+        if start_ok is False or end_ok is False:
+            return False
+        if start_ok is None or end_ok is None:
+            return None
+        return True
 
 
 @dataclass(frozen=True)

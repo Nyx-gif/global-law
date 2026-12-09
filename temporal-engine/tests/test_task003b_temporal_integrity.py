@@ -11,12 +11,12 @@ from pathlib import Path
 
 from temporal_engine.amendments import apply_operation, replay_amendments
 from temporal_engine.domain import (
-    AmendmentOperation, AmendmentOperationType, ConflictStatus, ExecutionStatus, LegalDate, LegalInterval, LegalProvision,
+    AmendmentOperation, AmendmentOperationType, ConflictStatus, DatePrecision, ExecutionStatus, LegalDate, LegalInterval, LegalProvision,
     ProvisionVersion, TransactionInterval, UncertaintyStatus, ValidationStatus,
 )
 from temporal_engine.storage import SQLiteStorage
 from temporal_engine.domain import TemporalAxis
-from temporal_engine.temporal import provision_at, version_at
+from temporal_engine.temporal import compare_legal_dates, provision_at, version_at
 
 SYNTHETIC = "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW"
 REC = datetime(2024, 6, 1, tzinfo=timezone.utc)
@@ -539,6 +539,55 @@ class N1H5VersionSelection(unittest.TestCase):
         sel = provision_at(versions, "p1", date(2021, 6, 1), transaction_time=T1)
         self.assertEqual(sel.uncertainty, UncertaintyStatus.CONFLICTING_SOURCES)
         self.assertIsNone(sel.version)
+
+
+class H4DatePrecision(unittest.TestCase):
+    def test_year_precision_start_is_indeterminate_within_year(self) -> None:
+        interval = LegalInterval(
+            start=LegalDate.known(date(2022, 1, 1), precision=DatePrecision.YEAR, original_text="2022"),
+            end=LegalDate.not_applicable(),
+        )
+        self.assertFalse(interval.contains(date(2021, 12, 31)))
+        self.assertIsNone(interval.contains(date(2022, 6, 1)))
+        self.assertTrue(interval.contains(date(2023, 1, 1)))
+
+    def test_year_precision_end_is_indeterminate_within_year(self) -> None:
+        interval = LegalInterval(
+            start=LegalDate.known(date(2020, 1, 1)),
+            end=LegalDate.known(date(2022, 1, 1), precision=DatePrecision.YEAR, original_text="2022"),
+        )
+        self.assertTrue(interval.contains(date(2021, 12, 31)))
+        self.assertIsNone(interval.contains(date(2022, 6, 1)))
+        self.assertFalse(interval.contains(date(2023, 1, 1)))
+
+    def test_month_precision_start_is_indeterminate_within_month(self) -> None:
+        interval = LegalInterval(
+            start=LegalDate.known(date(2022, 5, 15), precision=DatePrecision.MONTH, original_text="2022-05"),
+            end=LegalDate.not_applicable(),
+        )
+        self.assertFalse(interval.contains(date(2022, 4, 30)))
+        self.assertIsNone(interval.contains(date(2022, 5, 1)))
+        self.assertIsNone(interval.contains(date(2022, 5, 31)))
+        self.assertTrue(interval.contains(date(2022, 6, 1)))
+
+    def test_coarse_compare_is_indeterminate_when_ranges_overlap(self) -> None:
+        year2022 = LegalDate.known(date(2022, 1, 1), precision=DatePrecision.YEAR, original_text="2022")
+        day2022 = LegalDate.known(date(2022, 6, 1))
+        day2023 = LegalDate.known(date(2023, 1, 1))
+        self.assertIsNone(compare_legal_dates(year2022, day2022))
+        self.assertEqual(compare_legal_dates(year2022, day2023), -1)
+
+    def test_year_precision_replay_is_not_exact_within_year(self) -> None:
+        year_op = AmendmentOperation(
+            operation_id="y1", operation_type=AmendmentOperationType.REPLACE_TEXT, target_id="p1",
+            source_amendment_id="amd", evidence_id="ev",
+            effective_date=LegalDate.known(date(2022, 1, 1), precision=DatePrecision.YEAR, original_text="2022"),
+            original_text_reference=None, resulting_text_reference=None, old_text="original", new_text="v-year",
+            validation_status=ValidationStatus.VALID, evidence_ids=("ev",), recorded_at=T1,
+        )
+        result = replay_amendments(base_versions=[base()], operations=[year_op], provisions=prov(), recorded_at=T1)
+        sel = provision_at(result.versions, "p1", date(2022, 6, 1))
+        self.assertNotEqual(sel.uncertainty, UncertaintyStatus.EXACT)
 
 
 if __name__ == "__main__":
