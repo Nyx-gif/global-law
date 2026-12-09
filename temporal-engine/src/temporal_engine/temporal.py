@@ -775,6 +775,13 @@ def _matches_legal(v: ProvisionVersion | InstrumentVersion, as_of: date) -> bool
     return v.legal_interval.contains(as_of)
 
 
+def _has_conflicting_boundary(v: ProvisionVersion | InstrumentVersion) -> bool:
+    return (
+        v.legal_interval.start.knowledge == DateKnowledge.CONFLICTING
+        or v.legal_interval.end.knowledge == DateKnowledge.CONFLICTING
+    )
+
+
 def version_at(
     versions: Sequence[ProvisionVersion | InstrumentVersion],
     legal_date: date | LegalDate | None = None,
@@ -883,9 +890,14 @@ def version_at(
         unknown_candidates.sort(key=_version_transaction_key)
 
     if not matches:
+        _conflict_status = ConflictStatus.NONE
         if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
             uncertainty = UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE
             reason = "no version recorded at explicit system time"
+        elif unknown_candidates and any(_has_conflicting_boundary(v) for v in unknown_candidates):
+            uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+            _conflict_status = ConflictStatus.CONFLICTING_SOURCES
+            reason = "legal boundary is conflicting; no version can be selected safely"
         elif unknown_candidates:
             uncertainty = UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE
             reason = "no definite in-force version; some versions have unknown legal dates"
@@ -898,7 +910,7 @@ def version_at(
         return VersionSelection(
             version=None,
             uncertainty=uncertainty,
-            conflict_status=ConflictStatus.NONE,
+            conflict_status=_conflict_status,
             legal_date=as_of,
             transaction_time=t,
             axis=axis,
@@ -969,6 +981,11 @@ def version_at(
         if len(texts) > 1 or len(intervals) > 1:
             conflict_status = ConflictStatus.CONFLICTING_SOURCES
             uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+    if uncertainty == UncertaintyStatus.EXACT and any(
+        _has_conflicting_boundary(v) for v in unknown_candidates
+    ):
+        conflict_status = ConflictStatus.CONFLICTING_SOURCES
+        uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
     # TASK_003B C2/F8: a downstream version derived from a predecessor that a
     # known correction supersedes is not fully reconstructable from the
     # corrected predecessor, even though the downstream version itself is the

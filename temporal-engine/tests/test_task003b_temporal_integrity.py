@@ -9,9 +9,9 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from temporal_engine.amendments import apply_operation, replay_amendments
+from temporal_engine.amendments import apply_operation, detect_conflicts, replay_amendments
 from temporal_engine.domain import (
-    AmendmentOperation, AmendmentOperationType, ConflictStatus, DatePrecision, ExecutionStatus, LegalDate, LegalInterval, LegalProvision,
+    AmendmentOperation, AmendmentOperationType, ConflictStatus, DateKnowledge, DatePrecision, ExecutionStatus, LegalDate, LegalInterval, LegalProvision,
     ProvisionVersion, TransactionInterval, UncertaintyStatus, ValidationStatus,
 )
 from temporal_engine.storage import SQLiteStorage
@@ -588,6 +588,32 @@ class H4DatePrecision(unittest.TestCase):
         result = replay_amendments(base_versions=[base()], operations=[year_op], provisions=prov(), recorded_at=T1)
         sel = provision_at(result.versions, "p1", date(2022, 6, 1))
         self.assertNotEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
+
+class H6Conflicts(unittest.TestCase):
+    def test_conflicting_date_knowledge_maps_to_conflicting_sources(self) -> None:
+        conflicting = ProvisionVersion(
+            version_id="conflicting", provision_id="p1", original_text=SYNTHETIC + " disputed", normalized_text="disputed",
+            legal_interval=LegalInterval(
+                start=LegalDate(value=date(2021, 1, 1), precision=DatePrecision.DAY, knowledge=DateKnowledge.CONFLICTING),
+                end=LegalDate.not_applicable(),
+            ),
+            transaction=TransactionInterval(recorded_at=T1), source_id="src", evidence_ids=("ev",),
+        )
+        sel = provision_at([conflicting], "p1", date(2021, 6, 1), transaction_time=T1)
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.CONFLICTING_SOURCES)
+        self.assertEqual(sel.conflict_status, ConflictStatus.CONFLICTING_SOURCES)
+        self.assertIsNone(sel.version)
+
+    def test_cross_slot_same_baseline_replacements_conflict(self) -> None:
+        ops = [
+            op("a", date(2022, 1, 1), "A", recorded_at=T1, old_text="original"),
+            op("b", date(2023, 1, 1), "B", recorded_at=T1, old_text="original"),
+        ]
+        conflicts = detect_conflicts(ops)
+        self.assertTrue(any(set(c.operation_ids) == {"a", "b"} for c in conflicts))
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T1)
+        self.assertEqual(result.provision("p1").original_text, SYNTHETIC + " original")
 
 
 if __name__ == "__main__":

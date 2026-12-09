@@ -1036,7 +1036,8 @@ def detect_conflicts(operations: Sequence[AmendmentOperation]) -> tuple[Conflict
 
     conflicts: list[Conflict] = []
     slots: dict[tuple[str, int, int], list[AmendmentOperation]] = {}
-    for op in order_operations(operations):
+    ordered_ops = order_operations(operations)
+    for op in ordered_ops:
         if op.operation_type in _COMMENCEMENT_TYPES or op.operation_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
             continue
         if not _effective_known(op):
@@ -1070,6 +1071,42 @@ def detect_conflicts(operations: Sequence[AmendmentOperation]) -> tuple[Conflict
                             source_amendment_ids=tuple(sorted({a.source_amendment_id, b.source_amendment_id})),
                         )
                     )
+
+    # H6: two REPLACE_TEXT operations at different effective dates that both
+    # claim to transform the same baseline old_text into different results are
+    # alternate successors to that baseline, not a coherent legal sequence.
+    baseline_groups: dict[tuple[str, int, str], list[AmendmentOperation]] = {}
+    for op in ordered_ops:
+        if op.operation_type != AmendmentOperationType.REPLACE_TEXT:
+            continue
+        if op.old_text is None or not _effective_known(op):
+            continue
+        baseline_groups.setdefault((op.target_id, op.legal_order, op.old_text), []).append(op)
+    for (target_id, legal_order, _old_text), group in sorted(baseline_groups.items()):
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                da, db = effective_order_date(a), effective_order_date(b)
+                if da.value is None or db.value is None or da.value == db.value:
+                    continue
+                if a.new_text == b.new_text:
+                    continue
+                ids = tuple(sorted((a.operation_id, b.operation_id)))
+                conflicts.append(
+                    Conflict(
+                        conflict_id=f"cross-slot-baseline:{target_id}:{legal_order}:{ids[0]}:{ids[1]}",
+                        kind="CONFLICTING_EFFECTIVE_DATES",
+                        target_id=target_id,
+                        operation_ids=ids,
+                        description=(
+                            f"operations {ids[0]!r} and {ids[1]!r} claim alternate replacements "
+                            f"of the same baseline text on target {target_id!r} at different effective dates"
+                        ),
+                        conflict_status=ConflictStatus.CONFLICTING_SOURCES,
+                        evidence_ids=tuple(sorted(set(_op_evidence(a) + _op_evidence(b)))),
+                        source_amendment_ids=tuple(sorted({a.source_amendment_id, b.source_amendment_id})),
+                    )
+                )
     return tuple(sorted(conflicts, key=lambda c: c.conflict_id))
 
 
