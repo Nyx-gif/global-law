@@ -39,10 +39,11 @@
 - **Storage/API:** persistence append-only وaudit، و`ApiService` default-deny.
 
 ## 6. الحالة الأخيرة المعروفة — تُعاد التحقق عند التنفيذ
-- C1: مُصلح تقنيًا سابقًا، يحتاج retest بعد أي تغيير زمني.
-- C2 + H1–H10 + N1: مفتوحة، الحالة العامة `NOT_READY_BLOCKED`.
-- TASK 003-A rights invariant: قوية سابقًا، وتحتاج Reviewer B revalidation على الـ SHA النهائي.
-- آخر نتائج مسجلة سابقًا: temporal-engine `352 OK`، root `638 OK (skipped=159, expected failures=2)`. لا تُستخدم كبديل عن تشغيل فعلي على الـ SHA الجديد.
+- C1: مُصلح تقنيًا سابقًا، ويحتاج retest بعد أي تغيير زمني.
+- C2: مُنفّذ في Slice 1 وحصل على PASS WITH DOCUMENTED LIMITATIONS من Reviewer A على `a9e4132c5de6eb779933af00c799d4388329f405`. القيود الموثقة تشمل legacy unknown-time semantics وquery-level evidence flags وتوليفة محددة لتصحيح التاريخ الفعلي قد تظهر flagged لا EXACT.
+- H1–H10 + N1: مفتوحة، والحالة العامة `NOT_READY_BLOCKED`.
+- TASK 003-A rights invariant: صمدت عبر تغييرات C2؛ Reviewer B أعطى PASS على `7c0399989fa50c4d0edab0cbf71a21d814ebde07` بلا Critical/High.
+- آخر نتائج temporal-engine المسجلة على كود C2: `373 passed`. النتائج القديمة لا تُستخدم كبديل عن تشغيل فعلي على أي SHA جديد.
 
 ## 7. Non-Goals في V1
 - لا قانون مصري حقيقي ولا legal opinions.

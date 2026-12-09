@@ -4,7 +4,7 @@
 | Req ID | المتطلب / Finding | التصميم | الكود المستهدف | اختبار الإثبات | المراجعة | Gate / الحالة |
 |---|---|---|---|---|---|---|
 | REQ-T01 | C1: intermediate transaction versions لا تختفي | Contracts §2 + Design | `amendments.py`, `temporal.py`, `domain.py` | C1 regression + query قبل/عند/بعد | Reviewer A | يُعاد اختباره بعد C2 |
-| REQ-T02 | C2: تصحيحات لا تمحو المعتقد السابق | Contracts §3 + Slice 1 | `amendments.py`, `domain.py`, `temporal.py`, `storage.py` | reproduction T1/T2/T3 + correction chain | Reviewer A | `NOT_READY_BLOCKED` حتى الإغلاق |
+| REQ-T02 | C2: تصحيحات لا تمحو المعتقد السابق | Contracts §3 + Slice 1 | `amendments.py`, `domain.py`, `temporal.py`, `storage.py` | `C2CorrectionHistory` (21 tests) + SQLite reopen | Reviewer A PASS WITH DOCUMENTED LIMITATIONS على `a9e4132` | `READY_WITH_DOCUMENTED_NONBLOCKING_LIMITATIONS` للبوابة الفرعية؛ العام ما زال `NOT_READY_BLOCKED` بسبب H1–H10/N1 وبوابات المالك |
 | REQ-T03 | H1 Deferred commencement | Contracts §1 + Decision D-T05 | `amendments.py` | commencement reproduction/regression | Reviewer A | مفتوح |
 | REQ-T04 | H2 Retroactive amendments | Contracts §1/§3 + D-T06 | `amendments.py`, `temporal.py` | retroactive combined-ops test | Reviewer A | مفتوح |
 | REQ-T05 | H3 Inverted intervals | Contracts §4 + D-T07 | `domain.py`, `amendments.py` | invalid interval tests | Reviewer A | مفتوح |
