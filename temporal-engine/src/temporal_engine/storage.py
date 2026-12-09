@@ -45,7 +45,10 @@ class Storage(Protocol):
 
 
 def _redact_details(details: dict) -> dict:
-    return {redact_secrets(str(k)): redact_secrets(str(v), include_pii_email=True) for k, v in details.items()}
+    return {
+        redact_secrets(str(k), include_pii_email=True): redact_secrets(str(v), include_pii_email=True)
+        for k, v in details.items()
+    }
 
 
 def _json_default(value: Any) -> Any:
@@ -209,14 +212,14 @@ class SQLiteStorage:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        if "amendment_operations" in tables:
-            _expected_tables = {
-                "schema_migrations", "jurisdictions", "sources", "evidence",
-                "legal_instruments", "legal_provisions", "instrument_versions",
-                "provision_versions", "amendment_instruments", "amendment_operations",
-                "repeal_events", "commencement_events", "transitional_provisions",
-                "legal_citations", "audit_records",
-            }
+        _expected_tables = {
+            "schema_migrations", "jurisdictions", "sources", "evidence",
+            "legal_instruments", "legal_provisions", "instrument_versions",
+            "provision_versions", "amendment_instruments", "amendment_operations",
+            "repeal_events", "commencement_events", "transitional_provisions",
+            "legal_citations", "audit_records",
+        }
+        if tables & _expected_tables:
             _missing_tables = sorted(_expected_tables - tables)
             if _missing_tables:
                 raise ValueError(

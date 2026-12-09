@@ -558,6 +558,26 @@ class N1H5VersionSelection(unittest.TestCase):
         self.assertEqual(sel.version.version_id, "p1@aaa")
         self.assertEqual(sel.version.original_text, "LATE")
 
+    def test_system_axis_nonoverlap_diff_start_winner_is_latest_legal_start(self) -> None:
+        def hand_version(vid: str, text: str, start: date, end) -> ProvisionVersion:
+            return ProvisionVersion(
+                version_id=vid, provision_id="p1", original_text=text, normalized_text=text,
+                legal_interval=LegalInterval(start=LegalDate.known(start), end=end),
+                transaction=TransactionInterval(recorded_at=T1), source_id="src", evidence_ids=("ev",),
+            )
+
+        versions = [
+            hand_version("p1@zzz", "EARLY", date(2020, 1, 1), LegalDate.known(date(2022, 1, 1))),
+            hand_version("p1@aaa", "LATE", date(2022, 1, 1), LegalDate.not_applicable()),
+        ]
+        sel = version_at(
+            versions, None, transaction_time=T1,
+            axis=TemporalAxis.SYSTEM_TRANSACTION_TIME, identifier="p1",
+        )
+        self.assertEqual(sel.version.version_id, "p1@aaa")
+        self.assertEqual(sel.version.original_text, "LATE")
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
 
 class H4DatePrecision(unittest.TestCase):
     def test_year_precision_start_is_indeterminate_within_year(self) -> None:
@@ -754,6 +774,17 @@ class H1H2CommencementRetroactive(unittest.TestCase):
 
 
 class H8StandaloneAndF11Evidence(unittest.TestCase):
+    def test_standalone_move_with_empty_strings_is_unresolved(self) -> None:
+        move = AmendmentOperation(
+            operation_id="m1", operation_type=AmendmentOperationType.MOVE_PROVISION, target_id="p1",
+            source_amendment_id="amd", evidence_id="ev", effective_date=LegalDate.known(date(2021, 1, 1)),
+            original_text_reference=None, resulting_text_reference=None, new_container="",
+            validation_status=ValidationStatus.VALID, evidence_ids=("ev",), recorded_at=T1,
+        )
+        applied = apply_operation(move, base(), recorded_at=T1)
+        self.assertEqual(applied.application.status, ExecutionStatus.UNRESOLVED)
+        self.assertIsNone(applied.resulting_version)
+
     def test_standalone_renumber_without_new_number_is_unresolved(self) -> None:
         renumber = op(
             "r1", date(2021, 1, 1), None, otype=AmendmentOperationType.RENUMBER_PROVISION, recorded_at=T1,

@@ -967,7 +967,16 @@ def version_at(
             ]
             candidates_out.extend(_recorded_tied)
         candidates_out = sorted(candidates_out, key=_version_transaction_key)
-        winner = candidates_out[-1]
+
+        def _system_winner_key(v) -> tuple[datetime, int, str]:
+            start_ord = (
+                v.legal_interval.start.value.toordinal()
+                if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
+                else -1
+            )
+            return (v.transaction.recorded_at, start_ord, v.version_id)
+
+        winner = max(candidates_out, key=_system_winner_key)
     else:
         per_target = {}
         for v in matches:

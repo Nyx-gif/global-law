@@ -3443,7 +3443,7 @@ def _apply_operation(
         return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, f"renumbered {old_number!r} -> {op.new_provision_number!r}; stable provision_id unchanged", resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.MOVE_PROVISION:
-        if op.new_container is None and op.new_scope is None:
+        if not op.new_container and not op.new_scope:
             if st.applied_operation_ids and st.applied_operation_ids[-1] == op.operation_id:
                 st.applied_operation_ids.pop()
             _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)

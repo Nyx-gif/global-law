@@ -62,6 +62,29 @@ class StorageTests(unittest.TestCase):
             self.storage.connection.execute("DELETE FROM audit_records WHERE audit_id='a1'")
         self.storage.connection.rollback()
 
+    def test_audit_detail_email_keys_are_redacted(self) -> None:
+        record = AuditRecord(
+            audit_id="a-email", actor="synthetic", action="append", target_id="p1",
+            occurred_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            details={"contact@example.com": "v"},
+        )
+        self.storage.append_audit(record)
+        stored = self.storage.audit_records()[0]
+        self.assertNotIn("contact@example.com", stored.details)
+        self.assertNotIn("@example.com", " ".join(stored.details.keys()))
+
+    def test_partial_database_fails_cleanly_at_open(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "partial.db"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE jurisdictions (jurisdiction_id TEXT)")
+            conn.commit()
+            conn.close()
+            with self.assertRaises(ValueError):
+                SQLiteStorage(db)
+
     def test_reversible_migration_rollback_on_isolated_db(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "test.db"
