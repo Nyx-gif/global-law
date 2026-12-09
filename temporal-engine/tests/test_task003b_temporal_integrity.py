@@ -675,6 +675,27 @@ class H1H2CommencementRetroactive(unittest.TestCase):
         self.assertEqual(before.version.original_text, SYNTHETIC + " original")
         self.assertEqual(after.version.original_text, SYNTHETIC + " delayed-new")
 
+    def test_late_recorded_delay_preserves_prior_belief(self) -> None:
+        ops = [
+            op("a1", date(2022, 1, 1), "delayed-new", recorded_at=T1, old_text="original"),
+            op(
+                "d1", date(2022, 1, 1), None, otype=AmendmentOperationType.DELAY_COMMENCEMENT,
+                recorded_at=T3, new_effective_date=date(2023, 1, 1),
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T3)
+        at_t2 = provision_at(result.versions, "p1", date(2022, 6, 1), transaction_time=T2)
+        at_t3_before = provision_at(result.versions, "p1", date(2022, 6, 1), transaction_time=T3)
+        at_t3_after = provision_at(result.versions, "p1", date(2023, 6, 1), transaction_time=T3)
+        self.assertEqual(at_t2.version.original_text, SYNTHETIC + " delayed-new")
+        self.assertEqual(at_t3_before.version.original_text, SYNTHETIC + " original")
+        self.assertEqual(at_t3_after.version.original_text, SYNTHETIC + " delayed-new")
+
+        as_of = replay_amendments(
+            base_versions=[base()], operations=ops, provisions=prov(), as_of_transaction=T2,
+        )
+        self.assertIn("delayed-new", as_of.provision("p1").original_text)
+
     def test_conditional_commencement_does_not_apply_text(self) -> None:
         conditional_delay = AmendmentOperation(
             operation_id="d1", operation_type=AmendmentOperationType.DELAY_COMMENCEMENT, target_id="p1",

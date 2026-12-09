@@ -1211,16 +1211,21 @@ def _commencement_gate(
     target_id: str,
     operations: Sequence[AmendmentOperation],
     commencements: Sequence[CommencementEvent],
-) -> tuple[CommencementStatus | None, LegalDate | None]:
+    *,
+    known_at: datetime | None = None,
+) -> tuple[CommencementStatus | None, LegalDate | None, datetime | None]:
     """Earliest/latest safe commencement gate for text operations on a target.
 
-    Only explicit commencement events and DELAY/SET operations for the target
-    participate.  A conditional/conflicting/unknown commencement date fails
-    closed (returned status, no date); with several known delay/set dates the
-    latest is the safe gate (text cannot commence before it).
+    Only explicit commencement events and honourable DELAY/SET operations for
+    the target participate.  When ``known_at`` is given, delay operations
+    recorded after it (or with a non-pending/invalid/conflicted input status)
+    do not gate yet.  A conditional/conflicting/unknown commencement date
+    fails closed (returned status, no date); with several known delay/set
+    dates the latest is the safe gate (text cannot commence before it).
     """
 
     known_dates: list[LegalDate] = []
+    known_recorded: list[datetime] = []
     bad_status: CommencementStatus | None = None
 
     def _consider(d: LegalDate | None) -> None:
@@ -1247,15 +1252,27 @@ def _commencement_gate(
         if ev.target_id == target_id:
             _consider(None if ev.unknown_date else ev.commencement_date)
     for op in operations:
-        if op.target_id == target_id and op.operation_type in _COMMENCEMENT_TYPES:
-            _consider(op.new_effective_date)
+        if op.target_id != target_id or op.operation_type not in _COMMENCEMENT_TYPES:
+            continue
+        if op.execution_status != ExecutionStatus.PENDING:
+            continue
+        if op.validation_status == ValidationStatus.INVALID:
+            continue
+        if op.conflict_status in {ConflictStatus.CONFLICTING_SOURCES, ConflictStatus.UNRESOLVED}:
+            continue
+        op_recorded = getattr(op, "recorded_at", None)
+        if known_at is not None and op_recorded is not None and ensure_system_time(op_recorded) > known_at:
+            continue
+        if op_recorded is not None:
+            known_recorded.append(ensure_system_time(op_recorded))
+        _consider(op.new_effective_date)
 
     if bad_status is not None:
-        return bad_status, None
+        return bad_status, None, (max(known_recorded) if known_recorded else None)
     if known_dates:
         chosen = max(known_dates, key=lambda d: d.value or date.min)
-        return CommencementStatus.KNOWN_COMMENCED, chosen
-    return None, None
+        return CommencementStatus.KNOWN_COMMENCED, chosen, (max(known_recorded) if known_recorded else None)
+    return None, None, None
 
 
 def commencement_of(
@@ -1911,12 +1928,16 @@ def replay_amendments(
     # Delayed commencement moves text operations to their commencement date;
     # retroactive operations order by their retroactive legal date, not by
     # the later date on which they were enacted/recorded.
-    _commencement_gates: dict[str, tuple[CommencementStatus | None, LegalDate | None]] = {}
-    for _gate_op in effective_ops:
-        if _gate_op.target_id not in _commencement_gates:
-            _commencement_gates[_gate_op.target_id] = _commencement_gate(
-                _gate_op.target_id, effective_ops, commem_events
+    _commencement_gate_cache: dict[tuple[str, str | None], tuple[CommencementStatus | None, LegalDate | None, datetime | None]] = {}
+
+    def _gate_for(op: AmendmentOperation):
+        known_at = _operation_known_at(op, recorded_sys if _recorded_sys_explicit else None)
+        cache_key = (op.target_id, known_at.isoformat() if known_at is not None else None)
+        if cache_key not in _commencement_gate_cache:
+            _commencement_gate_cache[cache_key] = _commencement_gate(
+                op.target_id, effective_ops, commem_events, known_at=known_at
             )
+        return _commencement_gate_cache[cache_key]
 
     def _adjusted_legal_date(op: AmendmentOperation) -> LegalDate:
         op_eff = effective_order_date(op)
@@ -1930,8 +1951,8 @@ def replay_amendments(
             if nd is not None and is_known(nd):
                 return nd
             return op_eff
-        if op.operation_type in _TEXT_MUTATING:
-            gate_status, gate_date = _commencement_gates.get(op.target_id, (None, None))
+        if op.operation_type != AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
+            gate_status, gate_date, _gate_recorded = _gate_for(op)
             if (
                 gate_status == CommencementStatus.KNOWN_COMMENCED
                 and gate_date is not None
@@ -2077,8 +2098,8 @@ def replay_amendments(
             continue
 
         # ---- H1: conditional/conflicting commencement gate fails closed
-        _gate_status, _gate_date = _commencement_gates.get(target, (None, None))
-        if op_type in _TEXT_MUTATING and _gate_status is not None and _gate_status != CommencementStatus.KNOWN_COMMENCED:
+        _gate_status, _gate_date, _gate_recorded_at = _gate_for(op)
+        if op_type not in _COMMENCEMENT_TYPES and op_type != AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT and _gate_status is not None and _gate_status != CommencementStatus.KNOWN_COMMENCED:
             applications.append(
                 base_app(
                     ExecutionStatus.UNRESOLVED,
@@ -2199,6 +2220,111 @@ def replay_amendments(
         )
         applications.extend(applied)
 
+    # ---- H1: late-recorded commencement gates as overlays ----------------
+    _predecessor_overlay_ids: set[str] = set()
+    _delay_ops = sorted(
+        [
+            op for op in effective_ops
+            if op.operation_type in _COMMENCEMENT_TYPES
+            and op.new_effective_date is not None
+            and is_known(op.new_effective_date)
+            and op.execution_status == ExecutionStatus.PENDING
+            and op.validation_status != ValidationStatus.INVALID
+            and op.conflict_status not in {ConflictStatus.CONFLICTING_SOURCES, ConflictStatus.UNRESOLVED}
+        ],
+        key=lambda o: (_operation_recorded_at(o, recorded_sys), operation_sort_key(o), o.operation_id),
+    )
+    for _delay_op in _delay_ops:
+        _delay_nd = _delay_op.new_effective_date
+        assert _delay_nd is not None and _delay_nd.value is not None
+        _delay_known_at = _operation_known_at(_delay_op, recorded_sys if _recorded_sys_explicit else None)
+        if as_of_t is not None and (_delay_known_at is None or _delay_known_at > as_of_t):
+            continue
+        _delay_recorded = _delay_known_at if _delay_known_at is not None else recorded_sys
+        if _delay_op.target_id in states:
+            _delay_states = [states[_delay_op.target_id]]
+        else:
+            _delay_states = [
+                states[_pid] for _pid in sorted(states)
+                if states[_pid].instrument_id == _delay_op.target_id
+            ]
+        for _st in _delay_states:
+            _originals = [v for v in _st.chain if v.correction_of_version_id is None]
+            _candidates = [
+                v for v in _originals
+                if is_known(v.legal_interval.start)
+                and v.legal_interval.start.value is not None
+                and v.legal_interval.start.value < _delay_nd.value
+                and not (
+                    is_known(v.legal_interval.end)
+                    and v.legal_interval.end.value is not None
+                    and v.legal_interval.end.value <= _delay_nd.value
+                )
+            ]
+            if not _candidates:
+                continue
+            _candidate = max(
+                _candidates,
+                key=lambda v: (
+                    v.legal_interval.start.value or date.min,
+                    v.transaction.recorded_at,
+                    v.version_id,
+                ),
+            )
+            _candidate_idx = _originals.index(_candidate)
+            if _candidate_idx == 0:
+                continue
+            _pred = _originals[_candidate_idx - 1]
+            if not (
+                is_known(_pred.legal_interval.start)
+                and _pred.legal_interval.start.value is not None
+                and _delay_nd.value > _pred.legal_interval.start.value
+            ):
+                continue
+            _overlay_recorded = max(_delay_recorded, _candidate.transaction.recorded_at)
+            if as_of_t is not None and _overlay_recorded > as_of_t:
+                continue
+            _delay_evidence = _op_evidence(_delay_op)
+            _pred_overlay = replace(
+                _pred,
+                version_id=f"{_pred.provision_id}@{_delay_op.operation_id}-predecessor",
+                legal_interval=LegalInterval(
+                    start=_pred.legal_interval.start,
+                    end=_delay_nd,
+                    start_inclusive=_pred.legal_interval.start_inclusive,
+                    end_inclusive=False,
+                ),
+                transaction=TransactionInterval(recorded_at=_overlay_recorded),
+                source_id=_delay_op.source_amendment_id or _pred.source_id,
+                evidence_ids=tuple(sorted(set(_pred.evidence_ids) | set(_delay_evidence))),
+                correction_of_version_id=_pred.version_id,
+            )
+            _target_overlay = replace(
+                _candidate,
+                version_id=f"{_candidate.provision_id}@{_delay_op.operation_id}",
+                legal_interval=LegalInterval(
+                    start=_delay_nd,
+                    end=_candidate.legal_interval.end,
+                    start_inclusive=_candidate.legal_interval.start_inclusive,
+                    end_inclusive=_candidate.legal_interval.end_inclusive,
+                ),
+                transaction=TransactionInterval(recorded_at=_overlay_recorded),
+                source_id=_delay_op.source_amendment_id or _candidate.source_id,
+                evidence_ids=tuple(sorted(set(_candidate.evidence_ids) | set(_delay_evidence))),
+                correction_of_version_id=_candidate.version_id,
+            )
+            if not any(v.version_id == _pred_overlay.version_id for v in _st.chain):
+                _st.chain.append(_pred_overlay)
+                _predecessor_overlay_ids.add(_pred_overlay.version_id)
+            if not any(v.version_id == _target_overlay.version_id for v in _st.chain):
+                _st.chain.append(_target_overlay)
+                if _st.current_version_id == _candidate.version_id:
+                    _st.current_version_id = _target_overlay.version_id
+                for _app_idx, _existing_app in enumerate(applications):
+                    if _existing_app.operation_id == _delay_op.operation_id and _existing_app.status == ExecutionStatus.APPLIED:
+                        applications[_app_idx] = replace(_existing_app, resulting_version_id=_target_overlay.version_id)
+                        break
+
     # ---- TASK_003B C2: append-only correction overlays -------------------
     # Valid corrections do not rewrite the original operation or its resulting
     # version.  Each known correction appends an overlay version for the exact
@@ -2216,7 +2342,7 @@ def replay_amendments(
         if _conflict.kind == "DUPLICATE_OPERATION_ID":
             _duplicate_correction_ids.update(_conflict.operation_ids)
     _correction_overlay_by_id: dict[str, ProvisionVersion] = {}
-    _predecessor_overlay_ids: set[str] = set()
+    # _predecessor_overlay_ids was initialized before H1 delay overlays (above).
     _correction_context: dict[str, tuple[AmendmentOperation, str, AmendmentOperation]] = {}
     _correction_outcome_by_id: dict[str, ExecutionStatus] = {}
     # Process corrections topologically by their corrects_operation_id links so
@@ -3336,9 +3462,11 @@ def _apply_operation(
                 st.applied_operation_ids.pop()
             _bump(st, UncertaintyStatus.UNRESOLVED_AMENDMENT)
             return [base_app(ExecutionStatus.UNRESOLVED, ValidationStatus.UNKNOWN, ConflictStatus.CONFLICTING_SOURCES if nd is not None and nd.knowledge == DateKnowledge.CONFLICTING else ConflictStatus.NONE, "commencement date unknown/conflicting/conditional; commencement not applied", applied_correction_ids=applied_correction_ids)]
-        new_version = _close(st, op, recorded_sys, nd)
         kind = "delay commencement" if op_type == AmendmentOperationType.DELAY_COMMENCEMENT else "set effective date"
-        return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, kind, resulting_version_id=new_version.version_id, applied_correction_ids=applied_correction_ids)]
+        # Commencement operations gate legal effect; they do not themselves
+        # create a text version.  Late-recorded gates are materialised as
+        # overlays after the main legal replay in replay_amendments.
+        return [base_app(ExecutionStatus.APPLIED, ValidationStatus.VALID, ConflictStatus.NONE, kind, resulting_version_id=None, applied_correction_ids=applied_correction_ids)]
 
     if op_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
         # A standalone correction has no targeted resulting version in this
