@@ -969,9 +969,9 @@ def validate_operation(
         issues.append(ValidationIssue("MISSING_RETROACTIVE_PAYLOAD", "RETROACTIVE_EFFECT requires new_text or payload", "new_text"))
     if t == AmendmentOperationType.RENUMBER_PROVISION and not op.new_provision_number:
         issues.append(ValidationIssue("MISSING_NEW_PROVISION_NUMBER", "RENUMBER_PROVISION requires new_provision_number", "new_provision_number"))
-    if t == AmendmentOperationType.MOVE_PROVISION and op.new_container is None and op.new_scope is None:
+    if t == AmendmentOperationType.MOVE_PROVISION and not op.new_container and not op.new_scope:
         issues.append(ValidationIssue("MISSING_NEW_CONTAINER", "MOVE_PROVISION requires new_container or new_scope", "new_container"))
-    if t == AmendmentOperationType.MODIFY_SCOPE and op.new_scope is None:
+    if t == AmendmentOperationType.MODIFY_SCOPE and not op.new_scope:
         issues.append(ValidationIssue("MISSING_NEW_SCOPE", "MODIFY_SCOPE requires new_scope", "new_scope"))
     if t in _COMMENCEMENT_TYPES and op.new_effective_date is None and not op.payload:
         issues.append(ValidationIssue("MISSING_NEW_EFFECTIVE_DATE", f"{t.value} requires new_effective_date", "new_effective_date"))

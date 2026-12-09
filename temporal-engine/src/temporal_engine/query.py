@@ -91,6 +91,7 @@ class TemporalQueryEngine:
     def __init__(self, versions: Sequence[ProvisionVersion] = (), operations: Sequence[AmendmentOperation] = (), evidence: Mapping[str, EvidenceRecord] | None = None) -> None:
         self.versions = tuple(versions)
         self.operations = tuple(operations)
+        self._evidence_supplied = evidence is not None
         self.evidence = dict(evidence or {})
 
     def retrieve_provision_as_of(self, provision_id: str, legal_date: date | str, transaction_time: datetime | None = None) -> QueryResult:
@@ -200,7 +201,7 @@ class TemporalQueryEngine:
             uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
         elif (
             version is not None
-            and self.evidence
+            and getattr(self, "_evidence_supplied", False)
             and uncertainty == UncertaintyStatus.EXACT
             and any(eid not in self.evidence for eid in version.evidence_ids)
         ):

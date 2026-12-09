@@ -96,6 +96,11 @@ class QueryApiTests(unittest.TestCase):
         result = engine.retrieve_provision_as_of("p1", "2023-01-01")
         self.assertNotEqual(result.uncertainty, UncertaintyStatus.EXACT)
 
+    def test_explicitly_empty_evidence_registry_is_not_exact(self) -> None:
+        engine = TemporalQueryEngine(versions=[self.v1], evidence={})
+        result = engine.retrieve_provision_as_of("p1", "2021-01-01")
+        self.assertEqual(result.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+
     def test_unknown_propagates(self) -> None:
         result = self.engine.retrieve_provision_as_of("missing", "2024-01-01")
         self.assertNotEqual(result.uncertainty, UncertaintyStatus.EXACT)

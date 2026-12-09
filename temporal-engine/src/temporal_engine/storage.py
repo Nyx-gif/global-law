@@ -45,10 +45,15 @@ class Storage(Protocol):
 
 
 def _redact_details(details: dict) -> dict:
-    return {
-        redact_secrets(str(k), include_pii_email=True): redact_secrets(str(v), include_pii_email=True)
-        for k, v in details.items()
-    }
+    redacted: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    for k, v in details.items():
+        base_key = redact_secrets(str(k), include_pii_email=True)
+        count = counts.get(base_key, 0) + 1
+        counts[base_key] = count
+        key = base_key if count == 1 else f"{base_key}-{count}"
+        redacted[key] = redact_secrets(str(v), include_pii_email=True)
+    return redacted
 
 
 def _json_default(value: Any) -> Any:
