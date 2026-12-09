@@ -541,6 +541,23 @@ class N1H5VersionSelection(unittest.TestCase):
         self.assertEqual(sel.uncertainty, UncertaintyStatus.CONFLICTING_SOURCES)
         self.assertIsNone(sel.version)
 
+    def test_diff_start_tie_uses_legal_start_not_version_id(self) -> None:
+        def hand_version(vid: str, text: str, start: date) -> ProvisionVersion:
+            return ProvisionVersion(
+                version_id=vid, provision_id="p1", original_text=text, normalized_text=text,
+                legal_interval=LegalInterval(start=LegalDate.known(start), end=LegalDate.not_applicable()),
+                transaction=TransactionInterval(recorded_at=T1), source_id="src", evidence_ids=("ev",),
+            )
+
+        versions = [
+            hand_version("p1@zzz", "EARLY", date(2020, 1, 1)),
+            hand_version("p1@aaa", "LATE", date(2022, 1, 1)),
+        ]
+        sel = provision_at(versions, "p1", date(2023, 6, 1), transaction_time=T1)
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.CONFLICTING_SOURCES)
+        self.assertEqual(sel.version.version_id, "p1@aaa")
+        self.assertEqual(sel.version.original_text, "LATE")
+
 
 class H4DatePrecision(unittest.TestCase):
     def test_year_precision_start_is_indeterminate_within_year(self) -> None:

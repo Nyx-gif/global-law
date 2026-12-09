@@ -782,6 +782,34 @@ def _has_conflicting_boundary(v: ProvisionVersion | InstrumentVersion) -> bool:
     )
 
 
+def _legal_intervals_overlap(
+    a: ProvisionVersion | InstrumentVersion,
+    b: ProvisionVersion | InstrumentVersion,
+) -> bool:
+    def _start_ord(v) -> int | None:
+        ld = v.legal_interval.start
+        if ld.knowledge in (DateKnowledge.BEFORE_RECORD, DateKnowledge.NOT_APPLICABLE):
+            return date.min.toordinal()
+        if is_known(ld) and ld.value is not None:
+            return ld.value.toordinal()
+        return None
+
+    def _end_ord_exclusive(v) -> int | None:
+        ld = v.legal_interval.end
+        if ld.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return date.max.toordinal() + 1
+        if is_known(ld) and ld.value is not None:
+            return ld.value.toordinal() + (1 if v.legal_interval.end_inclusive else 0)
+        return None
+
+    a_start, b_start = _start_ord(a), _start_ord(b)
+    a_end, b_end = _end_ord_exclusive(a), _end_ord_exclusive(b)
+    if None in {a_start, b_start, a_end, b_end}:
+        return True
+    assert a_start is not None and b_start is not None and a_end is not None and b_end is not None
+    return a_start < b_end and b_start < a_end
+
+
 def version_at(
     versions: Sequence[ProvisionVersion | InstrumentVersion],
     legal_date: date | LegalDate | None = None,
@@ -936,17 +964,6 @@ def version_at(
             _recorded_tied = [
                 v for v in _target_versions if v.transaction.recorded_at == _max_recorded
             ]
-            _known_starts = [
-                v.legal_interval.start.value
-                for v in _recorded_tied
-                if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
-            ]
-            if _known_starts:
-                _max_start = max(_known_starts)
-                _recorded_tied = [
-                    v for v in _recorded_tied
-                    if v.legal_interval.start.value == _max_start
-                ]
             candidates_out.extend(_recorded_tied)
         candidates_out = sorted(candidates_out, key=_version_transaction_key)
         winner = candidates_out[-1]
@@ -955,7 +972,22 @@ def version_at(
         for v in matches:
             per_target.setdefault(_version_target_id(v), []).append(v)
         candidates_out = list(matches)
-        winner = matches[-1]  # latest recorded system time, then version id
+        _max_recorded_legal = max(v.transaction.recorded_at for v in matches)
+        _top_recorded = [
+            v for v in matches if v.transaction.recorded_at == _max_recorded_legal
+        ]
+        _known_starts_legal = [
+            v.legal_interval.start.value
+            for v in _top_recorded
+            if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
+        ]
+        if _known_starts_legal:
+            _max_start_legal = max(_known_starts_legal)
+            _top_recorded = [
+                v for v in _top_recorded
+                if v.legal_interval.start.value == _max_start_legal
+            ]
+        winner = sorted(_top_recorded, key=_version_transaction_key)[-1]
 
     # Conflict detection *within a single target*, never across provisions.
     conflict_status = ConflictStatus.NONE
@@ -978,7 +1010,16 @@ def version_at(
         }
         # Overlapping in-force versions with different text/intervals conflict.
         # A pure system-time supersession chain on one interval does not.
-        if len(texts) > 1 or len(intervals) > 1:
+        if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
+            _system_conflict = any(
+                _normalized_of(a) != _normalized_of(b) and _legal_intervals_overlap(a, b)
+                for _i, a in enumerate(same_target)
+                for b in same_target[_i + 1:]
+            )
+            if _system_conflict:
+                conflict_status = ConflictStatus.CONFLICTING_SOURCES
+                uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+        elif len(texts) > 1 or len(intervals) > 1:
             conflict_status = ConflictStatus.CONFLICTING_SOURCES
             uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
     if uncertainty == UncertaintyStatus.EXACT and any(
@@ -1034,6 +1075,8 @@ def version_at(
         _tied_texts = {_normalized_of(v) for v in _recorded_tied}
         if len(_tied_texts) > 1:
             winner = None  # type: ignore[assignment]
+        elif _recorded_tied:
+            winner = sorted(_recorded_tied, key=_version_transaction_key)[-1]
 
     return VersionSelection(
         version=winner,
