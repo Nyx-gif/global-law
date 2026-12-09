@@ -667,9 +667,70 @@ def apply_version_corrections(
         if not _known_at_or_open(v, t):
             continue
         corrected[target] = v.version_id
+
+    def _correction_root(version) -> str:
+        seen: set[str] = set()
+        cur = version
+        while (
+            cur.correction_of_version_id is not None
+            and cur.correction_of_version_id in by_id
+            and cur.version_id not in seen
+        ):
+            seen.add(cur.version_id)
+            cur = by_id[cur.correction_of_version_id]
+        return cur.version_id
+
+    def _interval_contains(outer, inner) -> bool:
+        if outer.legal_interval.start != inner.legal_interval.start:
+            return False
+        outer_end = outer.legal_interval.end
+        inner_end = inner.legal_interval.end
+        if outer_end.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return True
+        if inner_end.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return False
+        return bool(
+            outer_end.value is not None
+            and inner_end.value is not None
+            and outer_end.value >= inner_end.value
+        )
+
+    # A predecessor overlay refreshed/derived at or after a direct correction
+    # for the same root covers that direct correction's segment.  Exclude the
+    # covered direct overlay so only the predecessor segment remains visible;
+    # parallel direct corrections (neither is a predecessor overlay) still both
+    # remain visible and are reported as conflicting by version_at.
+    superseded_by_predecessor: set[str] = set()
+    for predecessor in versions:
+        if predecessor.version_id in causally_invalid:
+            continue
+        if "-predecessor" not in predecessor.version_id:
+            continue
+        if getattr(predecessor, "correction_of_version_id", None) is None:
+            continue
+        if not _known_at_or_open(predecessor, t):
+            continue
+        for candidate in versions:
+            if candidate.version_id == predecessor.version_id:
+                continue
+            if candidate.version_id in causally_invalid:
+                continue
+            if getattr(candidate, "correction_of_version_id", None) is None:
+                continue
+            if not _known_at_or_open(candidate, t):
+                continue
+            if candidate.transaction.recorded_at > predecessor.transaction.recorded_at:
+                continue
+            if _correction_root(candidate) != _correction_root(predecessor):
+                continue
+            if _interval_contains(predecessor, candidate):
+                superseded_by_predecessor.add(candidate.version_id)
+
     visible = [
         v for v in versions
-        if v.version_id not in corrected and v.version_id not in causally_invalid
+        if v.version_id not in corrected
+        and v.version_id not in causally_invalid
+        and v.version_id not in superseded_by_predecessor
     ]
     visible.sort(key=_version_transaction_key)
     return tuple(visible), tuple(sorted(corrected))

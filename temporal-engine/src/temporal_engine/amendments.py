@@ -2030,6 +2030,7 @@ def replay_amendments(
         if _conflict.kind == "DUPLICATE_OPERATION_ID":
             _duplicate_correction_ids.update(_conflict.operation_ids)
     _correction_overlay_by_id: dict[str, ProvisionVersion] = {}
+    _predecessor_overlay_ids: set[str] = set()
     _correction_context: dict[str, tuple[AmendmentOperation, str, AmendmentOperation]] = {}
     _correction_outcome_by_id: dict[str, ExecutionStatus] = {}
     # Process corrections topologically by their corrects_operation_id links so
@@ -2436,6 +2437,7 @@ def replay_amendments(
             )
             if not any(v.version_id == _predecessor_overlay.version_id for v in _overlay_state.chain):
                 _overlay_state.chain.append(_predecessor_overlay)
+                _predecessor_overlay_ids.add(_predecessor_overlay.version_id)
 
         _overlay = replace(
             _target_version,
@@ -2456,6 +2458,76 @@ def replay_amendments(
         _state.chain.append(_overlay)
         _correction_overlay_by_id[corr.operation_id] = _overlay
         _correction_context[corr.operation_id] = (_base_op, _prior_text, _next_context_op)
+        # If this correction changes the root of an earlier predecessor overlay
+        # (created by an effective-date correction), refresh that predecessor
+        # segment at this correction's recorded time.  The refreshed overlay is
+        # chained from the stale predecessor overlay, so queries before this
+        # correction still see the older belief and queries at/after it see the
+        # corrected predecessor text over the extended segment.
+        _chain_for_refresh = {v.version_id: v for v in _state.chain}
+
+        def _refresh_root_id(version) -> str:
+            _seen_refresh: set[str] = set()
+            _cur = version
+            while (
+                _cur.correction_of_version_id is not None
+                and _cur.correction_of_version_id in _chain_for_refresh
+                and _cur.version_id not in _seen_refresh
+            ):
+                _seen_refresh.add(_cur.version_id)
+                _cur = _chain_for_refresh[_cur.correction_of_version_id]
+            return _cur.version_id
+
+        def _refresh_chain_contains(version, sought_id: str) -> bool:
+            _seen_refresh: set[str] = set()
+            _cur = version
+            while (
+                _cur is not None
+                and _cur.correction_of_version_id is not None
+                and _cur.version_id not in _seen_refresh
+            ):
+                if _cur.correction_of_version_id == sought_id:
+                    return True
+                _seen_refresh.add(_cur.version_id)
+                _cur = _chain_for_refresh.get(_cur.correction_of_version_id)
+            return False
+
+        _new_overlay_root_id = _refresh_root_id(_overlay)
+        for _pred_id in sorted(_predecessor_overlay_ids):
+            _pred = _chain_for_refresh.get(_pred_id)
+            if _pred is None or _pred.provision_id != _overlay.provision_id:
+                continue
+            if _pred.transaction.recorded_at > corr_recorded_at:
+                continue
+            if _refresh_root_id(_pred) != _new_overlay_root_id:
+                continue
+            _pred_superseded = False
+            for _other_id in _predecessor_overlay_ids:
+                if _other_id == _pred_id:
+                    continue
+                _other = _chain_for_refresh.get(_other_id)
+                if (
+                    _other is not None
+                    and _other.transaction.recorded_at <= corr_recorded_at
+                    and _refresh_chain_contains(_other, _pred.version_id)
+                ):
+                    _pred_superseded = True
+                    break
+            if _pred_superseded:
+                continue
+            _refreshed_predecessor = replace(
+                _pred,
+                version_id=f"{_pred.provision_id}@{corr.operation_id}-predecessor-refresh",
+                original_text=_overlay.original_text,
+                normalized_text=_overlay.normalized_text,
+                transaction=TransactionInterval(recorded_at=corr_recorded_at),
+                source_id=_overlay.source_id or _pred.source_id,
+                evidence_ids=tuple(sorted(set(_pred.evidence_ids) | set(_overlay.evidence_ids))),
+                correction_of_version_id=_pred.version_id,
+            )
+            if not any(v.version_id == _refreshed_predecessor.version_id for v in _state.chain):
+                _state.chain.append(_refreshed_predecessor)
+                _predecessor_overlay_ids.add(_refreshed_predecessor.version_id)
         if corr.operation_id not in _state.correction_operation_ids:
             _state.correction_operation_ids.append(corr.operation_id)
         if evidence_index and not corr_ev_verified:

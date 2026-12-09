@@ -354,6 +354,56 @@ class C2CorrectionHistory(unittest.TestCase):
         self.assertEqual(extended.version.original_text, SYNTHETIC + " v1-fixed")
         self.assertEqual(extended.uncertainty, UncertaintyStatus.EXACT)
 
+    def test_later_root_correction_refreshes_predecessor_overlay(self) -> None:
+        ops = [
+            op("a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original"),
+            op("a2", date(2022, 1, 1), "v2", recorded_at=T1, old_text="v1"),
+            op(
+                "ceff", date(2022, 1, 1), "v2",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T3, corrects_operation_id="a2", old_text="v1",
+                new_effective_date=date(2022, 6, 1),
+            ),
+            op(
+                "ctext", date(2021, 1, 1), "v1-fixed",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T4, corrects_operation_id="a1", old_text="original",
+            ),
+        ]
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=T4)
+        extended = provision_at(result.versions, "p1", date(2022, 3, 1), transaction_time=T4)
+        self.assertEqual(extended.version.original_text, SYNTHETIC + " v1-fixed")
+        self.assertEqual(extended.uncertainty, UncertaintyStatus.EXACT)
+        at_t3 = provision_at(result.versions, "p1", date(2022, 3, 1), transaction_time=T3)
+        self.assertEqual(at_t3.version.original_text, SYNTHETIC + " v1")
+
+    def test_later_chain_correction_refreshes_predecessor_overlay(self) -> None:
+        ops = [
+            op("a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original"),
+            op("a2", date(2022, 1, 1), "v2", recorded_at=T1, old_text="v1"),
+            op(
+                "c1", date(2021, 1, 1), "v1-fixed",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T3, corrects_operation_id="a1", old_text="original",
+            ),
+            op(
+                "ceff", date(2022, 1, 1), "v2",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=T4, corrects_operation_id="a2", old_text="v1",
+                new_effective_date=date(2022, 6, 1),
+            ),
+            op(
+                "c3", date(2021, 1, 1), "v1-fixed2",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=datetime(2024, 5, 1, tzinfo=UTC), corrects_operation_id="c1", old_text="original",
+            ),
+        ]
+        t5 = datetime(2024, 5, 1, tzinfo=UTC)
+        result = replay_amendments(base_versions=[base()], operations=ops, provisions=prov(), recorded_at=t5)
+        extended = provision_at(result.versions, "p1", date(2022, 3, 1), transaction_time=t5)
+        self.assertEqual(extended.version.original_text, SYNTHETIC + " v1-fixed2")
+        self.assertEqual(extended.uncertainty, UncertaintyStatus.EXACT)
+
     def test_transitive_downstream_is_flagged(self) -> None:
         ops = [
             op("a1", date(2021, 1, 1), "v1", recorded_at=T1, old_text="original"),
