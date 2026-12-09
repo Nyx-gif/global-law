@@ -1,7 +1,7 @@
 # ARCHITECTURE_BLUEPRINT_V1.md
 ## Temporal Legal Intelligence — المستند الأم
 
-> مستند تنفيذي مثبت داخل الريبو كأساس عمل. لا يعني اكتمال أي بوابة. التنفيذ الفعلي يحتاج إعادة تحقق من الـ SHA والاختبارات في بداية كل مرحلة. الحالة العامة تظل `NOT_READY_BLOCKED` ما دامت C2 وH1–H10 وN1 أو بوابات المالك مفتوحة.
+> مستند تنفيذي مثبت داخل الريبو كأساس عمل. لا يعني اكتمال أي بوابة. التنفيذ الفعلي يحتاج إعادة تحقق من الـ SHA والاختبارات في بداية كل مرحلة. الحالة العامة تظل `NOT_READY_BLOCKED` ما دامت قيود H1–H10/N1 أو بوابات المالك/CI مفتوحة.
 
 ## 1. الغرض
 تحويل مشروع **Temporal Legal Intelligence** إلى منظومة قانونية زمنية قابلة لإعادة بناء التاريخ القانوني ومعرفة النظام في أي وقت سابق، مع حفظ الأدلة والحقوق وعدم إعادة كتابة التاريخ.
@@ -40,10 +40,10 @@
 
 ## 6. الحالة الأخيرة المعروفة — تُعاد التحقق عند التنفيذ
 - C1: مُصلح تقنيًا سابقًا، ويحتاج retest بعد أي تغيير زمني.
-- C2: مُنفّذ في Slice 1 وحصل على PASS WITH DOCUMENTED LIMITATIONS من Reviewer A على `a9e4132c5de6eb779933af00c799d4388329f405`. القيود الموثقة تشمل legacy unknown-time semantics وquery-level evidence flags وتوليفة محددة لتصحيح التاريخ الفعلي قد تظهر flagged لا EXACT.
-- H1–H10 + N1: منفذة ومختبرة على `644d4fa` بحكم Reviewer A ‏PASS WITH DOCUMENTED LIMITATIONS؛ قيود H1/H5/H8 وF6/F7/F11 موثقة، والحالة العامة ما زالت `NOT_READY_BLOCKED`.
-- TASK 003-A rights invariant: صمدت عبر تغييرات C2؛ Reviewer B أعطى PASS على `7c0399989fa50c4d0edab0cbf71a21d814ebde07` بلا Critical/High.
-- آخر نتائج temporal-engine المسجلة على كود H1–H10/N1: `394 passed`. لا تُستخدم كبديل عن تشغيل فعلي على أي SHA جديد.
+- C2: مُنفّذ في Slice 1 وحصل على PASS WITH DOCUMENTED LIMITATIONS من Reviewer A على `fcb6d1b2b3df8ae2f142e6a5e601afdecfb684dd`. القيود الموثقة تشمل legacy unknown-time semantics وquery-level evidence flags وتوليفة محددة لتصحيح التاريخ الفعلي قد تظهر flagged لا EXACT.
+- H1–H10 + N1: منفذة ومختبرة على `fcb6d1b` بحكم Reviewer A ‏PASS WITH DOCUMENTED LIMITATIONS؛ القيود المتبقية موثقة، والحالة العامة ما زالت `NOT_READY_BLOCKED`.
+- TASK 003-A rights invariant: صمدت عبر تغييرات C2؛ Reviewer B أعطى PASS على دلتا `fcb6d1b` وPASS WITH LIMITATIONS على الشامل قبله؛ لا Critical/High.
+- آخر نتائج temporal-engine المسجلة على كود H1–H10/N1: `409 passed`. لا تُستخدم كبديل عن تشغيل فعلي على أي SHA جديد.
 
 ## 7. Non-Goals في V1
 - لا قانون مصري حقيقي ولا legal opinions.
