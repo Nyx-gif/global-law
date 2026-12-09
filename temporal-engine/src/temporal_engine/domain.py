@@ -515,6 +515,11 @@ class AmendmentOperation:
     new_effective_date: LegalDate | None = None
     payload: Mapping[str, str] = field(default_factory=dict)
     evidence_ids: tuple[str, ...] = ()
+    # TASK_003B C2: explicit system/transaction time at which this operation
+    # became known to the engine.  This is deliberately distinct from the
+    # legal ``effective_date``.  ``None`` preserves backward compatibility:
+    # replay then uses its explicit ``recorded_at`` fallback (never wall-clock).
+    recorded_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.evidence_id and not self.evidence_ids:
@@ -530,6 +535,11 @@ class AmendmentOperation:
             raise ValueError("AmendmentOperation.effective_date must be a LegalDate")
         if self.new_effective_date is not None and not isinstance(self.new_effective_date, LegalDate):
             raise ValueError("AmendmentOperation.new_effective_date must be a LegalDate or None")
+        if self.recorded_at is not None:
+            try:
+                object.__setattr__(self, "recorded_at", ensure_utc(self.recorded_at))
+            except Exception as exc:
+                raise ValueError("AmendmentOperation.recorded_at must be a timezone-aware datetime") from exc
 
 
 @dataclass(frozen=True)

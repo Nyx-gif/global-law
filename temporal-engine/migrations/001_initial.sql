@@ -179,7 +179,8 @@ CREATE TABLE amendment_operations (
     new_effective_uncertainty TEXT,
     new_effective_original_text TEXT,
     payload TEXT NOT NULL DEFAULT '{}',
-    evidence_ids TEXT NOT NULL DEFAULT '[]'
+    evidence_ids TEXT NOT NULL DEFAULT '[]',
+    recorded_at TEXT
 );
 
 CREATE TABLE repeal_events (

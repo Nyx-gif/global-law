@@ -203,6 +203,28 @@ class SQLiteStorage:
         self.initialize()
 
     def initialize(self) -> None:
+        tables = {
+            row[0]
+            for row in self.connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "amendment_operations" in tables:
+            # Reopening an existing database must not re-run CREATE TABLE.  Add
+            # the TASK_003B operation recorded-time column when an older DB
+            # predates it; fresh DBs receive it from the schema directly.
+            columns = {
+                row[1]
+                for row in self.connection.execute(
+                    "PRAGMA table_info(amendment_operations)"
+                ).fetchall()
+            }
+            if "recorded_at" not in columns:
+                with self.connection:
+                    self.connection.execute(
+                        "ALTER TABLE amendment_operations ADD COLUMN recorded_at TEXT"
+                    )
+            return
         schema = self.schema_path.read_text(encoding="utf-8")
         with self.connection:
             self.connection.executescript(schema)
@@ -280,8 +302,8 @@ class SQLiteStorage:
                     new_provision_number, new_container, new_scope, new_effective_date,
                     new_effective_knowledge, new_effective_precision,
                     new_effective_uncertainty, new_effective_original_text,
-                    payload, evidence_ids
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    payload, evidence_ids, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     operation.operation_id,
@@ -318,6 +340,7 @@ class SQLiteStorage:
                     operation.new_effective_date.original_text if operation.new_effective_date else None,
                     _json(dict(operation.payload)),
                     _json(list(operation.evidence_ids)),
+                    _iso_dt(operation.recorded_at),
                 ),
             )
 
@@ -407,6 +430,7 @@ def _operation_from_row(row: sqlite3.Row) -> AmendmentOperation:
         new_effective_date=new_effective,
         payload=json.loads(row["payload"]),
         evidence_ids=tuple(json.loads(row["evidence_ids"])),
+        recorded_at=_datetime_from_json(row["recorded_at"]) if "recorded_at" in keys and row["recorded_at"] else None,
     )
 
 

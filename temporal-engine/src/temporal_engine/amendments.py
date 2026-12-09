@@ -31,11 +31,14 @@ Guarantees
 * **Evidence is preserved.**  Every operation carries evidence (enforced by
   the domain model); evidence ids are propagated; unresolved evidence ids are
   listed in ``missing_evidence``; ``UncertaintyStatus.INSUFFICIENT_EVIDENCE``.
-* **Corrections replay deterministically.**
+* **Corrections replay deterministically without rewriting history.**
   ``AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT`` +
-  ``corrects_operation_id`` merge corrected fields into the corrected
-  operation before ordering; correction chains are supported; version-level
-  ``correction_of_version_id`` is preserved.  See :func:`apply_corrections`.
+  ``corrects_operation_id`` are resolved for validation/conflicts, but the
+  legal chain is built from the original operations and each known correction
+  appends an overlay version linked by ``correction_of_version_id`` at the
+  correction operation's own recorded time.  Correction chains are supported;
+  earlier transaction-time beliefs remain reconstructable.  See
+  :func:`apply_corrections` for the metadata resolver.
 * No real Egyptian (or any other jurisdiction's) legal data; synthetic only.
 """
 from __future__ import annotations
@@ -472,6 +475,48 @@ def _correction_sort_key(c: AmendmentOperation) -> tuple:
     )
 
 
+def _operation_recorded_at(op: AmendmentOperation, fallback: datetime) -> datetime:
+    recorded = getattr(op, "recorded_at", None)
+    if recorded is not None:
+        return ensure_system_time(recorded, "operation.recorded_at")
+    return fallback
+
+
+def _corrected_text(
+    effective_op: AmendmentOperation,
+    prior_text: str,
+    *,
+    fallback_text: str,
+    operation_type: AmendmentOperationType | None = None,
+) -> str | None:
+    """Derive corrected text for TASK_003B C2 without mutating the original op.
+
+    Returns ``None`` when the corrected operation cannot be reconstructed
+    safely from the text that preceded the targeted operation.
+    """
+
+    op_type = operation_type or effective_op.operation_type
+    if op_type in (AmendmentOperationType.REPLACE_TEXT, AmendmentOperationType.RETROACTIVE_EFFECT):
+        if effective_op.old_text is not None:
+            if effective_op.old_text not in prior_text:
+                return None
+            return prior_text.replace(effective_op.old_text, effective_op.new_text or "")
+        return effective_op.new_text if effective_op.new_text is not None else fallback_text
+    if op_type == AmendmentOperationType.INSERT_TEXT:
+        insert = effective_op.insert_text if effective_op.insert_text is not None else (effective_op.new_text or "")
+        position = effective_op.payload.get("position") if effective_op.payload else None
+        if position in ("prefix", "start"):
+            return insert + prior_text
+        return prior_text + insert
+    if op_type == AmendmentOperationType.DELETE_TEXT:
+        if effective_op.delete_text is None:
+            return ""
+        if effective_op.delete_text not in prior_text:
+            return None
+        return prior_text.replace(effective_op.delete_text, "")
+    return fallback_text
+
+
 def _merge_correction(target: AmendmentOperation, correction: AmendmentOperation) -> tuple[AmendmentOperation, list[str], dict[str, str], dict[str, str]]:
     """Merge ``correction`` onto ``target``.  Returns (new_target, changed, before, after)."""
 
@@ -556,6 +601,11 @@ def apply_corrections(operations: Sequence[AmendmentOperation]) -> CorrectionRes
     * Correction operations themselves are not applied to provision text;
       they only modify earlier operations.  Output ordering is re-derived
       later; outputs are sorted for determinism.
+
+    This resolver is retained for metadata/compatibility.  ``replay_amendments``
+    now uses its validation/conflict results but builds the legal chain from
+    the original operations and appends correction overlays afterwards, so a
+    correction does not rewrite the pre-correction system belief.
     """
 
     ops = list(operations)
@@ -1652,12 +1702,37 @@ def replay_amendments(
     for ev in sorted(repeals, key=lambda e: e.event_id):
         all_input_ops.append(_repeal_event_to_operation(ev, known_instruments_for_repeal))
 
-    correction_resolution = apply_corrections(all_input_ops)
-    effective_ops = list(correction_resolution.effective_operations)
+    # TASK_003B C2: corrections are validated/resolved for metadata, conflicts
+    # and invalid targets, but they no longer rewrite the original operations
+    # before legal replay.  The legal chain is built from the original
+    # non-correction operations; valid corrections are appended afterwards as
+    # overlay versions linked with ``correction_of_version_id``.  This preserves
+    # the pre-correction system belief at earlier transaction times.
+    unique_input_ops: list[AmendmentOperation] = []
+    _seen_input_ids: set[str] = set()
+    for _op in sorted(all_input_ops, key=operation_sort_key):
+        if _op.operation_id in _seen_input_ids:
+            continue
+        _seen_input_ids.add(_op.operation_id)
+        unique_input_ops.append(_op)
+    original_ops_by_id = {op.operation_id: op for op in unique_input_ops}
 
-    # map corrected op ids -> correction ids (for provenance)
+    correction_resolution = apply_corrections(all_input_ops)
+    effective_ops = [
+        original_ops_by_id.get(op.operation_id, op)
+        for op in correction_resolution.effective_operations
+        if op.operation_id in original_ops_by_id
+    ]
+
+    # map corrected op ids -> correction ids (for provenance).  Corrections
+    # recorded after an explicit transaction-time cutoff are not treated as
+    # known at that cutoff.
     corrections_by_target: dict[str, list[str]] = {}
     for c in correction_resolution.corrections:
+        _corr_op = original_ops_by_id.get(c.correction_operation_id)
+        if _corr_op is not None and as_of_t is not None:
+            if _operation_recorded_at(_corr_op, recorded_sys) > as_of_t:
+                continue
         corrections_by_target.setdefault(c.corrects_operation_id, []).append(c.correction_operation_id)
     for k in corrections_by_target:
         corrections_by_target[k].sort()
@@ -1721,6 +1796,7 @@ def replay_amendments(
         op_type = op.operation_type
         target = op.target_id
         eff = effective_order_date(op)
+        op_recorded_at = _operation_recorded_at(op, recorded_sys)
         ev_ids, ev_verified = note_evidence(op)
 
         issues = list(
@@ -1778,6 +1854,18 @@ def replay_amendments(
                 )
             )
             _mark_target(states, target, known_instruments, instruments_repealed, None, UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE, op.operation_id, invalid=False, conflicted=False)
+            continue
+
+        # ---- not yet recorded at as_of_transaction -> PENDING
+        if as_of_t is not None and op_recorded_at > as_of_t:
+            applications.append(
+                base_app(
+                    ExecutionStatus.PENDING,
+                    ValidationStatus.VALID,
+                    ConflictStatus.NONE,
+                    "recorded after as_of_transaction; operation not yet known to the system",
+                )
+            )
             continue
 
         # ---- not yet effective at as_of_legal -> PENDING
@@ -1871,7 +1959,7 @@ def replay_amendments(
             states,
             known_instruments,
             instruments_repealed,
-            recorded_sys,
+            op_recorded_at,
             eff,
             renumbered,
             moved,
@@ -1882,6 +1970,221 @@ def replay_amendments(
             conflicts,
         )
         applications.extend(applied)
+
+    # ---- TASK_003B C2: append-only correction overlays -------------------
+    # Valid corrections do not rewrite the original operation or its resulting
+    # version.  Each known correction appends an overlay version for the exact
+    # legal interval of the version it corrects, linked by
+    # ``correction_of_version_id`` and stamped with the correction operation's
+    # own recorded time.  Queries at earlier transaction times therefore retain
+    # the pre-correction belief; queries at/after the correction see the overlay.
+    _invalid_correction_ids = {c.correction_operation_id for c in invalid_corrections}
+    _cycle_correction_ids: set[str] = set()
+    for _conflict in conflicts:
+        if _conflict.kind == "CORRECTION_CYCLE":
+            _cycle_correction_ids.update(_conflict.operation_ids)
+    _correction_overlay_by_id: dict[str, ProvisionVersion] = {}
+    _correction_context: dict[str, tuple[AmendmentOperation, str, AmendmentOperation]] = {}
+    _correction_ops = sorted(
+        [op for op in unique_input_ops if op.operation_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT],
+        key=lambda c: (_operation_recorded_at(c, recorded_sys), operation_sort_key(c), c.corrects_operation_id or "", c.operation_id),
+    )
+    for corr in _correction_ops:
+        if corr.operation_id in _invalid_correction_ids or corr.operation_id in _cycle_correction_ids:
+            continue
+        corr_recorded_at = _operation_recorded_at(corr, recorded_sys)
+        corr_ev_ids, corr_ev_verified = note_evidence(corr)
+
+        def _corr_application(status, validation, conflict_status, reason, *, resulting_version_id=None, prior_version_id=None):
+            return OperationApplication(
+                operation_id=corr.operation_id,
+                operation_type=corr.operation_type,
+                target_id=corr.target_id,
+                source_amendment_id=corr.source_amendment_id,
+                status=status,
+                validation_status=validation,
+                conflict_status=conflict_status,
+                effective_date=corr.effective_date,
+                legal_order=corr.legal_order,
+                evidence_ids=corr_ev_ids,
+                evidence_verified=corr_ev_verified,
+                reason=reason,
+                resulting_version_id=resulting_version_id,
+                prior_version_id=prior_version_id,
+                corrects_operation_id=corr.corrects_operation_id,
+                original_text_reference=corr.original_text_reference,
+                resulting_text_reference=corr.resulting_text_reference,
+                old_text=corr.old_text,
+                new_text=corr.new_text,
+            )
+
+        if as_of_t is not None and corr_recorded_at > as_of_t:
+            applications.append(
+                _corr_application(
+                    ExecutionStatus.PENDING,
+                    ValidationStatus.VALID,
+                    ConflictStatus.NONE,
+                    "correction recorded after as_of_transaction; not yet known to the system",
+                )
+            )
+            continue
+
+        _target_id = corr.corrects_operation_id
+        if not _target_id:
+            continue
+
+        _merged_effective_date: LegalDate | None = None
+        if _target_id in _correction_overlay_by_id:
+            _target_version = _correction_overlay_by_id[_target_id]
+            _base_op, _prior_text, _prev_corr_op = _correction_context[_target_id]
+            _merged_corr, _changed, _before, _after = _merge_correction(_prev_corr_op, corr)
+            _effective_text_op = _merged_corr
+            _effective_type = _base_op.operation_type
+            _next_context_op = _merged_corr
+        else:
+            _base_op = original_ops_by_id.get(_target_id)
+            if _base_op is None or _base_op.operation_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
+                applications.append(
+                    _corr_application(
+                        ExecutionStatus.UNRESOLVED,
+                        ValidationStatus.UNKNOWN,
+                        ConflictStatus.NONE,
+                        "correction target operation/version not available; correction not applied",
+                    )
+                )
+                continue
+            _target_version = None
+            _target_state = None
+            _target_idx = None
+            _candidate_states = (
+                [states[_base_op.target_id]]
+                if _base_op.target_id in states
+                else [states[pid] for pid in sorted(states)]
+            )
+            for _st in _candidate_states:
+                for _idx, _v in enumerate(_st.chain):
+                    if _v.version_id == f"{_st.provision_id}@{_base_op.operation_id}":
+                        _target_version = _v
+                        _target_state = _st
+                        _target_idx = _idx
+                        break
+                if _target_version is not None:
+                    break
+            if _target_version is None or _target_state is None or _target_idx is None:
+                applications.append(
+                    _corr_application(
+                        ExecutionStatus.UNRESOLVED,
+                        ValidationStatus.UNKNOWN,
+                        ConflictStatus.NONE,
+                        "correction target version not produced by original replay; correction not applied",
+                    )
+                )
+                continue
+            _prior_text = (
+                _target_state.chain[_target_idx - 1].original_text
+                if _target_idx > 0
+                else _target_version.original_text
+            )
+            _merged_base, _changed, _before, _after = _merge_correction(_base_op, corr)
+            _effective_text_op = _merged_base
+            _effective_type = _merged_base.operation_type
+            _merged_effective_date = _merged_base.effective_date
+            _next_context_op = corr
+
+        _corrected_value = _corrected_text(
+            _effective_text_op,
+            _prior_text,
+            fallback_text=_target_version.original_text,
+            operation_type=_effective_type,
+        )
+        if _corrected_value is None:
+            applications.append(
+                _corr_application(
+                    ExecutionStatus.UNRESOLVED,
+                    ValidationStatus.UNKNOWN,
+                    ConflictStatus.CONFLICTING_SOURCES,
+                    "corrected text cannot be reconstructed safely from the pre-target text; correction not applied",
+                    prior_version_id=_target_version.version_id,
+                )
+            )
+            continue
+
+        _overlay_interval = _target_version.legal_interval
+        if (
+            _merged_effective_date is not None
+            and _merged_effective_date != _base_op.effective_date
+            and is_known(_merged_effective_date)
+        ):
+            try:
+                _overlay_interval = LegalInterval(
+                    start=_merged_effective_date,
+                    end=_target_version.legal_interval.end,
+                    start_inclusive=_target_version.legal_interval.start_inclusive,
+                    end_inclusive=_target_version.legal_interval.end_inclusive,
+                )
+            except ValueError:
+                applications.append(
+                    _corr_application(
+                        ExecutionStatus.UNRESOLVED,
+                        ValidationStatus.UNKNOWN,
+                        ConflictStatus.CONFLICTING_SOURCES,
+                        "corrected legal interval is inverted; correction not applied",
+                        prior_version_id=_target_version.version_id,
+                    )
+                )
+                continue
+
+        _overlay_repealed = _target_version.repealed
+        _overlay_repeal_text = _target_version.repeal_text
+        if _effective_type == AmendmentOperationType.REPEAL_PROVISION and not _is_partial(_effective_text_op):
+            _overlay_repealed = True
+            _overlay_repeal_text = _effective_text_op.repeal_text
+
+        if (
+            _corrected_value == _target_version.original_text
+            and _overlay_interval == _target_version.legal_interval
+            and _overlay_repealed == _target_version.repealed
+            and _overlay_repeal_text == _target_version.repeal_text
+        ):
+            continue
+
+        _overlay = replace(
+            _target_version,
+            version_id=f"{_target_version.provision_id}@{corr.operation_id}",
+            original_text=_corrected_value,
+            normalized_text=normalize_text(_corrected_value),
+            legal_interval=_overlay_interval,
+            transaction=TransactionInterval(recorded_at=corr_recorded_at),
+            source_id=corr.source_amendment_id or _target_version.source_id,
+            evidence_ids=tuple(sorted(set(_target_version.evidence_ids) | set(corr_ev_ids))),
+            correction_of_version_id=_target_version.version_id,
+            repealed=_overlay_repealed,
+            repeal_text=_overlay_repeal_text,
+        )
+        _state = states[_target_version.provision_id]
+        if any(v.version_id == _overlay.version_id for v in _state.chain):
+            continue
+        _state.chain.append(_overlay)
+        _correction_overlay_by_id[corr.operation_id] = _overlay
+        _correction_context[corr.operation_id] = (_base_op, _prior_text, _next_context_op)
+        if corr.operation_id not in _state.correction_operation_ids:
+            _state.correction_operation_ids.append(corr.operation_id)
+        if _state.current_version_id == _target_version.version_id:
+            _state.original_text = _corrected_value
+            _state.normalized_text = normalize_text(_corrected_value)
+            _state.current_version_id = _overlay.version_id
+            _state.repealed = _overlay_repealed
+            _state.repeal_text = _overlay_repeal_text
+        applications.append(
+            _corr_application(
+                ExecutionStatus.APPLIED,
+                ValidationStatus.VALID if corr_ev_verified else ValidationStatus.UNKNOWN,
+                ConflictStatus.NONE,
+                "append-only correction overlay applied; original version preserved",
+                resulting_version_id=_overlay.version_id,
+                prior_version_id=_target_version.version_id,
+            )
+        )
 
     # ---- repeal events bookkeeping --------------------------------------
     # (converted repeal ops already replayed; expose raw events)
