@@ -799,5 +799,155 @@ class Step13VisibilityChecksUnifiedCeiling(unittest.TestCase):
         self.assertEqual(result_p2.operations_after_ceiling, 1)
 
 
+class Step13ReviewItems3And4(unittest.TestCase):
+    """PR #3 delegated-review items 3 and 4.
+
+    Item 3: an undated DELAY at ``as_of_transaction=2024-02-01`` (T2)
+    previously split the doors -- PENDING in the replay application loop
+    (fallback ``None``) but ``KNOWN_COMMENCED`` in ``commencement_of``
+    (fallback to the ceiling), with the text operation still ordered
+    onto the delay date and ``operations_after_ceiling`` at 0.  The
+    fallback is now unified on the ceiling for commencement operations,
+    so both doors judge the undated DELAY alike.
+
+    Item 4: the commencement events and condition fulfillments the
+    ceiling cuts are counted on ``CommencementResult`` instead of
+    vanishing invisibly.
+    """
+
+    def test_item3_undated_delay_at_as_of_transaction_agrees_between_doors(self) -> None:
+        """Reviewer check at T2: the text op is recorded explicitly at
+        T1 (before the ceiling, so it passes the loop's own visibility
+        check and shows the ordering), the DELAY has no ``recorded_at``
+        at all.  Before unification the DELAY application was PENDING
+        while ``commencement_of`` returned KNOWN_COMMENCED 2022-01-01
+        and the text version was ordered onto 2022-01-01.  Now the
+        loop, the gate/ordering and ``commencement_of`` all judge the
+        undated DELAY as known at the ceiling: APPLIED there,
+        KNOWN_COMMENCED here, and ``operations_after_ceiling`` = 0 is
+        consistent with that judgment (undated is not after the
+        ceiling, it is known at it)."""
+        ceiling = datetime(2024, 2, 1, tzinfo=UTC)
+        self.assertEqual(ceiling, T2)
+        operations = [_text(recorded_at=T1), _delay(None)]
+        result = replay_amendments(
+            base_versions=[base()], operations=operations, provisions=prov(),
+            as_of_transaction=ceiling,
+        )
+        statuses = {a.operation_id: a.status.value for a in result.applications}
+        self.assertEqual(statuses["delay"], "APPLIED")
+        self.assertEqual(statuses["text"], "APPLIED")
+        entry = {c.target_id: c for c in result.commencement}["p1"]
+        self.assertEqual(entry.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(entry.commencement_date.value, date(2022, 1, 1))
+        self.assertTrue(entry.delayed)
+        self.assertEqual(entry.known_at_ceiling, ceiling)
+        self.assertEqual(entry.operations_after_ceiling, 0)
+        # The analytic door at the same ceiling gives the same judgment.
+        direct = commencement_of("p1", operations=operations, known_at=ceiling)
+        self.assertEqual(direct.status.value, entry.status.value)
+        self.assertEqual(direct.commencement_date.value, entry.commencement_date.value)
+        self.assertEqual(direct.delayed, entry.delayed)
+        self.assertEqual(direct.operations_after_ceiling, 0)
+        self.assertEqual(
+            _gate(operations, [], known_at=ceiling), ("KNOWN_COMMENCED", "2022-01-01")
+        )
+        # Ordering the text operation onto the delay date is now backed
+        # by the same judgment on every door, not by the gate alone.
+        text_version = next(v for v in result.versions if v.version_id == "p1@text")
+        self.assertEqual(text_version.legal_interval.start.value, date(2022, 1, 1))
+        # Control: with no ceiling at all (explicit ``known_at=None`` on
+        # the analytic door, no as_of/explicit recorded time in replay)
+        # the undated DELAY is judged exactly as before unification.
+        open_result = replay_amendments(
+            base_versions=[base()], operations=operations, provisions=prov(),
+        )
+        open_statuses = {a.operation_id: a.status.value for a in open_result.applications}
+        self.assertEqual(open_statuses["delay"], "APPLIED")
+        open_entry = {c.target_id: c for c in open_result.commencement}["p1"]
+        self.assertEqual(open_entry.status.value, "KNOWN_COMMENCED")
+        self.assertIsNone(open_entry.known_at_ceiling)
+        self.assertEqual(open_entry.operations_after_ceiling, 0)
+        open_direct = commencement_of("p1", operations=operations, known_at=None)
+        self.assertEqual(open_direct.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(open_direct.commencement_date.value, date(2022, 1, 1))
+
+    def test_item3_undated_text_operation_still_pending_at_as_of(self) -> None:
+        """The unification is scoped to commencement operations: an
+        undated TEXT operation at a ceiling is still PENDING in the
+        loop (legacy fallback), so the preserved behaviour pinned by
+        ``test_legacy_unknown_recorded_time_is_pending_at_as_of``
+        stands."""
+        result = replay_amendments(
+            base_versions=[base()], operations=[_text(recorded_at=None)],
+            provisions=prov(), as_of_transaction=T2,
+        )
+        self.assertEqual(_replay_text_status(result), "PENDING")
+
+    def test_item4_cut_event_and_fulfillment_are_counted(self) -> None:
+        """A conditioned event and its fulfillment recorded after the
+        ceiling are cut invisibly -- the verdict stays clean from the
+        known T1 event -- but both new counters report the cut (1
+        each), while ``operations_after_ceiling`` keeps its existing
+        semantics.  Without a ceiling both counters are 0.  Through
+        replay the same counts ride the ``record_commencement`` entry."""
+        operations = [_text(recorded_at=T1), _text(recorded_at=T3, oid="late")]
+        events = [_known_event(recorded_at=T1), _cond_event(recorded_at=T3)]
+        fulfillments = [_fulfillment(T3)]
+        cut = commencement_of(
+            "p1", operations=operations, commencements=events,
+            known_at=T2, fulfillments=fulfillments,
+        )
+        self.assertEqual(cut.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(cut.commencement_date.value, KNOWN_DATE)
+        self.assertEqual(cut.known_at_ceiling, T2)
+        self.assertEqual(cut.operations_after_ceiling, 1)
+        self.assertEqual(cut.commencement_events_after_ceiling, 1)
+        self.assertEqual(cut.condition_fulfillments_after_ceiling, 1)
+        # No ceiling at all: nothing is cut and both counters are 0
+        # (the late fulfillment verifies the conditioned event open-ended).
+        open_ended = commencement_of(
+            "p1", operations=operations, commencements=events,
+            known_at=None, fulfillments=fulfillments,
+        )
+        self.assertIsNone(open_ended.known_at_ceiling)
+        self.assertEqual(open_ended.operations_after_ceiling, 0)
+        self.assertEqual(open_ended.commencement_events_after_ceiling, 0)
+        self.assertEqual(open_ended.condition_fulfillments_after_ceiling, 0)
+        # Through replay (record_commencement -> commencement_of) the
+        # entry carries the same cut counts under the replay ceiling.
+        result = replay_amendments(
+            base_versions=[base()], operations=[_text(recorded_at=T1)],
+            provisions=prov(), recorded_at=T2, commencements=events,
+            fulfillments=fulfillments,
+        )
+        entry = {c.target_id: c for c in result.commencement}["p1"]
+        self.assertEqual(entry.known_at_ceiling, T2)
+        self.assertEqual(entry.commencement_events_after_ceiling, 1)
+        self.assertEqual(entry.condition_fulfillments_after_ceiling, 1)
+
+    def test_item4_cut_counts_are_scoped_to_the_target(self) -> None:
+        """Another target's cut event and its fulfillment do not inflate
+        this target's counters (both new counts are target-scoped, the
+        fulfillment through its ``condition_event_id``)."""
+        other_event = event(
+            "e_p2_cond", LegalDate.known(KNOWN_DATE), recorded_at=T3,
+            condition="ratification", target_id="p2",
+        )
+        other_fulfillment = ConditionFulfillment(
+            fulfillment_id="f_p2", condition_event_id="e_p2_cond",
+            fulfilled_at=LegalDate.known(date(2020, 3, 1)), evidence_id="ev",
+            source_amendment_id="amd", recorded_at=T3,
+        )
+        result = commencement_of(
+            "p1", operations=[_text(recorded_at=T1)],
+            commencements=[_known_event(recorded_at=T1), other_event],
+            known_at=T2, fulfillments=[other_fulfillment],
+        )
+        self.assertEqual(result.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(result.commencement_events_after_ceiling, 0)
+        self.assertEqual(result.condition_fulfillments_after_ceiling, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -273,12 +273,28 @@ class CommencementResult:
     # None when no such event exists or none is representable.
     provisional_date: date | None = None
 
-    # STEP13 ceiling visibility: the ``known_at`` cutoff this analysis was
-    # called with, and how many of this target's operations passed in were
-    # recorded after it (0 when there is no ceiling).  Display only; the
-    # verdict above already reflects the cut.
+    # STEP13 ceiling visibility (all four fields display-only; the verdict
+    # above already reflects the cut):
+    # - ``known_at_ceiling``: the call's ``known_at`` cutoff itself
+    #   (``None`` = no ceiling, open analysis).
+    # - ``operations_after_ceiling``: target-scoped count of this target's
+    #   operations passed in with an explicit ``recorded_at`` after that
+    #   ceiling; undated operations are not counted.
+    # - ``commencement_events_after_ceiling``: target-scoped count of this
+    #   target's commencement events passed in whose explicit
+    #   ``recorded_at`` fell after the ceiling (the gate's event cut,
+    #   mirrored); undated events are not counted here -- they are not
+    #   cut, they surface as ``EVENT_UNKNOWN`` instead.
+    # - ``condition_fulfillments_after_ceiling``: target-scoped (through
+    #   ``condition_event_id`` naming one of this target's events) count
+    #   of the ``ConditionFulfillment`` records passed in whose explicit
+    #   ``recorded_at`` fell after the ceiling; undated fulfillments are
+    #   not counted here -- they never verify, but not by this cut.
+    # Every count is 0 when there is no ceiling.
     known_at_ceiling: datetime | None = None
     operations_after_ceiling: int = 0
+    commencement_events_after_ceiling: int = 0
+    condition_fulfillments_after_ceiling: int = 0
 
     @property
     def missing(self) -> bool:
@@ -1119,6 +1135,31 @@ def commencement_of(
         if known_at is not None
         else 0
     )
+    # The records the ceiling cut invisibly (PR #3 review item 4): this
+    # target's commencement events, and this target's conditioned events'
+    # fulfillment records, each with an explicit ``recorded_at`` after
+    # ``known_at`` -- the same strict-``>`` cut the gate applies above.
+    _commencement_events_after_ceiling = (
+        sum(
+            1
+            for _ev in commencements
+            if _ev.target_id == target_id and _ev.recorded_at is not None
+            and ensure_utc(_ev.recorded_at) > known_at
+        )
+        if known_at is not None
+        else 0
+    )
+    _target_event_ids = {e.event_id for e in commencements if e.target_id == target_id}
+    _condition_fulfillments_after_ceiling = (
+        sum(
+            1
+            for _ful in fulfillments
+            if _ful.condition_event_id in _target_event_ids and _ful.recorded_at is not None
+            and ensure_utc(_ful.recorded_at) > known_at
+        )
+        if known_at is not None
+        else 0
+    )
 
     evidence_ids: list[str] = []
     source_amendments: list[str] = []
@@ -1210,7 +1251,11 @@ def commencement_of(
         # (commencement.py:223-225, with the same ``_operation_known_at``
         # the gate path uses).  An operation known only after ``known_at``
         # is not yet known to this analysis: it contributes no known date
-        # and no missing cause, exactly as the gate skips it.
+        # and no missing cause, exactly as the gate skips it.  An undated
+        # operation falls back to ``known_at`` itself here, so it stays
+        # visible at the ceiling -- the same fallback the replay
+        # application loop now uses for commencement operations (PR #3
+        # review item 3), so both doors judge it alike.
         _op_known_at = _operation_known_at(op, known_at)
         if known_at is not None and _op_known_at is not None and _op_known_at > known_at:
             continue
@@ -1316,6 +1361,8 @@ def commencement_of(
             provisional_date=provisional_date,
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     if known_dates:
@@ -1346,6 +1393,8 @@ def commencement_of(
                 provisional_date=provisional_date,
                 known_at_ceiling=_known_at_ceiling,
                 operations_after_ceiling=_operations_after_ceiling,
+                commencement_events_after_ceiling=_commencement_events_after_ceiling,
+                condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
             )
         if as_of_legal is not None and chosen.value > as_of_legal:
             status = CommencementStatus.NOT_YET_COMMENCED
@@ -1366,6 +1415,8 @@ def commencement_of(
             provisional_date=provisional_date,
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     if npa_flag:
@@ -1383,6 +1434,8 @@ def commencement_of(
             provisional_date=provisional_date,
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     if conditional_flag:
@@ -1404,6 +1457,8 @@ def commencement_of(
             provisional_date=provisional_date,
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     if missing_flag:
@@ -1422,6 +1477,8 @@ def commencement_of(
             provisional_date=provisional_date,
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     return CommencementResult(
@@ -1439,6 +1496,8 @@ def commencement_of(
         provisional_date=provisional_date,
         known_at_ceiling=_known_at_ceiling,
         operations_after_ceiling=_operations_after_ceiling,
+        commencement_events_after_ceiling=_commencement_events_after_ceiling,
+        condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
     )
 
 
@@ -1962,7 +2021,22 @@ def replay_amendments(
         target = op.target_id
         eff = effective_order_date(op)
         apply_eff = _adjusted_legal_date(op)
-        op_known_at = _operation_known_at(op, recorded_sys if _recorded_sys_explicit else None)
+        # PR #3 review item 3: commencement operations share the
+        # ``commencement_of``/``_gate_for`` fallback -- an undated
+        # DELAY/SET falls back to this call's ``ceiling``, so it is known
+        # at the ceiling here exactly as there, instead of PENDING here
+        # (fallback ``None``) while KNOWN_COMMENCED there.  Every other
+        # operation keeps the legacy fallback (an explicit replay
+        # ``recorded_at`` only), so an undated text operation is still
+        # PENDING at a ceiling.  With no ceiling at all ``ceiling`` is
+        # ``None``: the fallback stays ``None`` and the PENDING check
+        # below cannot fire, exactly as before.
+        op_known_at = _operation_known_at(
+            op,
+            ceiling
+            if op_type in _COMMENCEMENT_TYPES
+            else (recorded_sys if _recorded_sys_explicit else None),
+        )
         op_recorded_at = op_known_at if op_known_at is not None else recorded_sys
         ev_ids, ev_verified = note_evidence(op)
 
@@ -2230,7 +2304,9 @@ def replay_amendments(
     for _delay_op in _delay_ops:
         _delay_nd = _delay_op.new_effective_date
         assert _delay_nd is not None and _delay_nd.value is not None
-        _delay_known_at = _operation_known_at(_delay_op, recorded_sys if _recorded_sys_explicit else None)
+        # Same unified fallback as the main loop and ``commencement_of``:
+        # an undated commencement operation is known at the ceiling.
+        _delay_known_at = _operation_known_at(_delay_op, ceiling)
         if ceiling is not None and (_delay_known_at is None or _delay_known_at > ceiling):
             continue
         _delay_recorded = _delay_known_at if _delay_known_at is not None else recorded_sys

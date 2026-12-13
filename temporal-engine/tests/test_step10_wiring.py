@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import itertools
 import sqlite3
+from dataclasses import replace
 import unittest
 from datetime import date
 
@@ -228,9 +229,33 @@ class Step10WiringTests(unittest.TestCase):
                 commencement_gate("p1", [operation], cutoff_events, known_at=known_at),
                 known_at,
             )
+            open_result = commencement_of("p1", commencements=open_events, operations=[operation], known_at=known_at)
+            cutoff_result = commencement_of("p1", commencements=cutoff_events, operations=[operation], known_at=known_at)
+            # PR #3 review item 4: the two new counters are input
+            # provenance (what this call actually received, cut by the
+            # ceiling), not the verdict.  The SQL-cutoff fetch never
+            # passes the late T3 event at all, so its counter is 0
+            # while the open fetch received it and cut it: 1 vs 0 for
+            # that event whenever the cutoff precedes T3, 0 vs 0
+            # otherwise (no fulfillments are supplied in this fixture,
+            # so that counter is 0 on both sides).  The verdicts must
+            # still be identical once the provenance counters are
+            # zeroed on the open result.
             self.assertEqual(
-                commencement_of("p1", commencements=open_events, operations=[operation], known_at=known_at),
-                commencement_of("p1", commencements=cutoff_events, operations=[operation], known_at=known_at),
+                open_result.commencement_events_after_ceiling,
+                1 if known_at is not None and T3 > known_at else 0,
+                known_at,
+            )
+            self.assertEqual(cutoff_result.commencement_events_after_ceiling, 0, known_at)
+            self.assertEqual(open_result.condition_fulfillments_after_ceiling, 0, known_at)
+            self.assertEqual(cutoff_result.condition_fulfillments_after_ceiling, 0, known_at)
+            self.assertEqual(
+                replace(
+                    open_result,
+                    commencement_events_after_ceiling=0,
+                    condition_fulfillments_after_ceiling=0,
+                ),
+                cutoff_result,
                 known_at,
             )
         self.assertGreaterEqual(smaller, 2)
