@@ -11,9 +11,8 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from temporal_engine.corrections import Conflict, _merge_correction
 from temporal_engine.amendments import (
-    Conflict,
-    _merge_correction,
     replay_amendments,
     resolve_conflict_as_authorized_reviewer,
 )

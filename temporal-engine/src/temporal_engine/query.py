@@ -19,9 +19,9 @@ from .domain import (
     LegalCitation,
     LegalInterval,
     ProvisionVersion,
-    UncertaintyStatus,
+    UncertaintyStatus, CommencementEvent, ConditionFulfillment,
 )
-from .temporal import VersionSelection, compare_versions, is_known, provision_at
+from .temporal import VersionSelection, _legacy_operation_precedes, _require_operations, compare_versions, is_known, provision_at, commencement_uncertainty, ensure_system_time, _require_commencements, _require_commencement_sources, _require_condition_fulfillment_sources
 
 REPEAL_OPERATIONS = {AmendmentOperationType.REPEAL_PROVISION, AmendmentOperationType.REPEAL_INSTRUMENT}
 
@@ -88,9 +88,9 @@ class Provenance:
 
 
 class TemporalQueryEngine:
-    def __init__(self, versions: Sequence[ProvisionVersion] = (), operations: Sequence[AmendmentOperation] = (), evidence: Mapping[str, EvidenceRecord] | None = None) -> None:
+    def __init__(self, versions: Sequence[ProvisionVersion] = (), operations: Sequence[AmendmentOperation] = (), evidence: Mapping[str, EvidenceRecord] | None = None, commencements: Sequence[CommencementEvent] = (), *, storage: object | None = None, fulfillments: Sequence[ConditionFulfillment] = ()) -> None:
         self.versions = tuple(versions)
-        self.operations = tuple(operations)
+        _require_operations(operations); _require_commencements(commencements); _require_commencement_sources(storage, commencements); _require_condition_fulfillment_sources(storage, fulfillments); self.operations = tuple(operations); self.commencements = tuple(commencements); self.fulfillments = tuple(fulfillments); self.storage = storage
         self._evidence_supplied = evidence is not None
         self.evidence = dict(evidence or {})
 
@@ -192,6 +192,8 @@ class TemporalQueryEngine:
     def _from_selection(self, provision_id: str, selection: VersionSelection, transaction_time: datetime | None) -> QueryResult:
         version = selection.version if isinstance(selection.version, ProvisionVersion) else None
         uncertainty = selection.uncertainty
+        conflict_status = selection.conflict_status
+        reason = selection.reason
         if version is not None and not version.original_text:
             uncertainty = UncertaintyStatus.MISSING_BASELINE_TEXT
         elif version is not None and not version.source_id:
@@ -209,32 +211,45 @@ class TemporalQueryEngine:
         elif (
             version is not None
             and uncertainty == UncertaintyStatus.EXACT
-            and selection.legal_date is not None
-            and any(
-                op.target_id == provision_id
-                and getattr(op, "recorded_at", None) is None
-                and is_known(op.effective_date)
-                and op.effective_date.value is not None
-                and op.effective_date.value <= selection.legal_date
-                for op in self.operations
-            )
+            and _legacy_operation_precedes(self.operations, provision_id, selection.legal_date)
         ):
             # F6/F7: an operation with unknown recorded time may precede this
             # version legally; a downstream EXACT claim would hide that gap.
             uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
+        if version is not None and uncertainty == UncertaintyStatus.EXACT:
+            known_at = ensure_system_time(transaction_time) if transaction_time is not None else None
+            if self.storage is not None:
+                from .storage import commencement_events_for, condition_fulfillments_for
+                commencements = commencement_events_for(self.storage, provision_id, known_at)
+                fulfillments = condition_fulfillments_for(self.storage, known_at)
+            else:
+                commencements = self.commencements
+                fulfillments = self.fulfillments
+            _gate_uncertainty = commencement_uncertainty(
+                provision_id,
+                self.operations,
+                commencements,
+                known_at=known_at,
+                fulfillments=fulfillments,
+            )
+            if _gate_uncertainty is not None:
+                uncertainty, _gate_conflict = _gate_uncertainty
+                reason = UncertaintyStatus.UNRESOLVED_AMENDMENT.value
+                if _gate_conflict is not ConflictStatus.NONE:
+                    conflict_status = _gate_conflict
         return QueryResult(
             provision_id=provision_id,
             legal_date=selection.legal_date,
             transaction_time=transaction_time or selection.transaction_time,
             version=version,
             uncertainty=uncertainty,
-            conflict_status=selection.conflict_status,
+            conflict_status=conflict_status,
             original_text=version.original_text if version else None,
             normalized_text=version.normalized_text if version else None,
             source_id=selection.source_id or (version.source_id if version else None),
             evidence_ids=selection.evidence_ids or (version.evidence_ids if version else ()),
             effective_period=version.legal_interval if version else None,
-            reason=selection.reason,
+            reason=reason,
             candidates=tuple(v for v in selection.candidates if isinstance(v, ProvisionVersion)),
             unknown_candidates=tuple(v for v in selection.unknown_candidates if isinstance(v, ProvisionVersion)),
             repealed=bool(version.repealed) if version else False,

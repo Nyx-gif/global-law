@@ -4,6 +4,7 @@ C1 transaction-time reconstruction; no historical rewriting; correction history.
 """
 from __future__ import annotations
 
+import ast
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -843,6 +844,404 @@ class H8StandaloneAndF11Evidence(unittest.TestCase):
             known_evidence_ids={"other-evidence"},
         )
         self.assertEqual(sel.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+
+
+# CASE 12 audit v2 (D2b sections 5.2-5.5): assignment aliases and non-literal
+# getattr/partial/eval/importlib indirection are out of scope by decision.
+def _scan_selector_calls(filename: str, source: str) -> tuple[list[str], list[str]]:
+    """Return (failures, exemptions) for selector calls in one source."""
+    selectors = {
+        "version_at", "provision_at", "at_legal_time", "at_system_time",
+        "version_at_legal_time", "version_at_transaction_time", "instrument_at",
+    }
+    tree = ast.parse(source, filename=filename)
+    selector_aliases: dict[str, str] = {}
+    module_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if (node.level == 1 and node.module == "temporal") or (
+                node.level == 0 and node.module == "temporal_engine.temporal"
+            ):
+                for alias in node.names:
+                    if alias.name in selectors:
+                        selector_aliases[alias.asname or alias.name] = alias.name
+            elif node.level == 0 and node.module == "temporal_engine":
+                for alias in node.names:
+                    if alias.name == "temporal":
+                        module_aliases.add(alias.asname or "temporal")
+            elif node.level == 1 and node.module is None:
+                for alias in node.names:
+                    if alias.name == "temporal":
+                        module_aliases.add(alias.asname or "temporal")
+            # Otherwise ignored per section 5.3, e.g. ``from temporal import
+            # <sel>`` (level=0, module="temporal") is a different top-level
+            # module, and a star import creates no alias.
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "temporal_engine.temporal":
+                    module_aliases.add(alias.asname or "temporal_engine")
+    failures: list[str] = []
+    exemptions: list[str] = []
+    is_query_py = Path(filename).name == "query.py"
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        display: str | None = None
+        selector: str | None = None
+        if isinstance(func, ast.Name):
+            if func.id in selectors:
+                selector = display = func.id
+            elif func.id in selector_aliases:
+                selector = selector_aliases[func.id]
+                display = func.id
+            else:
+                continue
+        elif isinstance(func, ast.Attribute):
+            if func.attr not in selectors:
+                continue
+            selector = display = func.attr
+        elif (
+            isinstance(func, ast.Call)
+            and isinstance(func.func, ast.Name)
+            and func.func.id == "getattr"
+            and len(func.args) >= 2
+            and isinstance(func.args[0], ast.Name)
+            and func.args[0].id in module_aliases
+            and isinstance(func.args[1], ast.Constant)
+            and isinstance(func.args[1].value, str)
+            and func.args[1].value in selectors
+        ):
+            selector = func.args[1].value
+            display = f'getattr({func.args[0].id}, "{selector}")'
+        else:
+            continue
+        if any(kw.arg == "operations" for kw in node.keywords):
+            continue
+        # Single documented exception by identity (section 5.4): query.py:99
+        # provision_at, where the engine applies the predicate itself.
+        if is_query_py and node.lineno == 99 and selector == "provision_at":
+            exemptions.append(f"{filename}:{node.lineno}: exempted call to {display} without operations=")
+            continue
+        failures.append(f"{filename}:{node.lineno}: call to {display} without operations=")
+    return failures, exemptions
+
+
+def _selector_call_failures(filename: str, source: str) -> list[str]:
+    return _scan_selector_calls(filename, source)[0]
+
+
+def _audit_selector_calls(src_root: Path) -> list[str]:
+    failures: list[str] = []
+    for path in sorted(src_root.glob("*.py")):
+        if path.name == "temporal.py":
+            continue
+        failures.extend(_selector_call_failures(str(path), path.read_text(encoding="utf-8")))
+    return failures
+
+
+def _audit_exempted_selector_calls(src_root: Path) -> list[str]:
+    """Exempted selector calls on a tree (section 5.4 count, test-only)."""
+    exemptions: list[str] = []
+    for path in sorted(src_root.glob("*.py")):
+        if path.name == "temporal.py":
+            continue
+        exemptions.extend(_scan_selector_calls(str(path), path.read_text(encoding="utf-8"))[1])
+    return exemptions
+
+
+class F6DirectVersionAtLegacyDowngrade(unittest.TestCase):
+    """F6 (D2/C2): direct version_at refuses EXACT for a legacy operation.
+
+    Synthetic only. Fixtures per STEP01: v2 for p1 (legal start 2022-01-01,
+    recorded_at=2024-01-01Z, source/evidence set) and a legacy REPLACE_TEXT
+    op on p1 (effective 2021-01-01, recorded_at=None), unless a case varies
+    one field. CASE 8 is the full-suite check, not a unit test here.
+    """
+
+    def _v2(self) -> ProvisionVersion:
+        return ProvisionVersion(
+            version_id="v2", provision_id="p1",
+            original_text=SYNTHETIC + " v2-f6", normalized_text="v2-f6",
+            legal_interval=LegalInterval(start=LegalDate.known(date(2022, 1, 1)), end=LegalDate.not_applicable()),
+            transaction=TransactionInterval(recorded_at=datetime(2024, 1, 1, tzinfo=UTC)),
+            source_id="src", evidence_ids=("ev",),
+        )
+
+    def _legacy(self, *, recorded_at=None, effective=date(2021, 1, 1), target_id="p1"):
+        return op("legacy", effective, SYNTHETIC + " legacy", recorded_at=recorded_at, target_id=target_id)
+
+    def _engine(self, v2, legacy_op, **kwargs):
+        from temporal_engine.query import TemporalQueryEngine
+
+        return TemporalQueryEngine(versions=[v2], operations=[legacy_op], **kwargs)
+
+    # CASES 1-7 (research report §5)
+    def test_case01_legacy_preceding_downgrades_direct(self) -> None:
+        sel = provision_at([self._v2()], "p1", date(2023, 1, 1), operations=[self._legacy()])
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+
+    def test_case02_known_recorded_time_stays_exact(self) -> None:
+        sel = provision_at([self._v2()], "p1", date(2023, 1, 1), operations=[self._legacy(recorded_at=T1)])
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_case03_legacy_not_preceding_stays_exact(self) -> None:
+        sel = provision_at(
+            [self._v2()], "p1", date(2023, 1, 1),
+            operations=[self._legacy(effective=date(2024, 1, 1))],
+        )
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_case04_no_operations_pin_exact(self) -> None:
+        # Compatibility pin, not a claim the operation set is empty: omitting
+        # operations asserts the caller has no operation context, so the
+        # selector cannot detect the legacy gap (version_at docstring).
+        sel = provision_at([self._v2()], "p1", date(2023, 1, 1))
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_case05_target_isolation_stays_exact(self) -> None:
+        sel = provision_at(
+            [self._v2()], "p1", date(2023, 1, 1),
+            operations=[self._legacy(target_id="p2")],
+        )
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_case06_unknown_effective_date_stays_exact(self) -> None:
+        from dataclasses import replace
+
+        legacy = replace(self._legacy(), effective_date=LegalDate.unknown())
+        sel = provision_at([self._v2()], "p1", date(2023, 1, 1), operations=[legacy])
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_case07_engine_parity_stays_partially_reconstructed(self) -> None:
+        engine = self._engine(self._v2(), self._legacy())
+        result = engine.retrieve_provision_as_of("p1", "2023-01-01")
+        self.assertEqual(result.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+
+    # CASE 9 (decision §5): differential parity, polarity, per-path reason
+    def test_case09a_differential_parity_all_fields(self) -> None:
+        v2 = self._v2()
+        legacy = self._legacy()
+        direct = provision_at([v2], "p1", date(2023, 1, 1), operations=[legacy])
+        engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01")
+        self.assertEqual(direct.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+        self.assertEqual(engine.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+        self.assertEqual(direct.uncertainty, engine.uncertainty)
+        self.assertEqual(direct.version.version_id, "v2")
+        self.assertEqual(engine.version.version_id, "v2")
+        self.assertEqual(direct.version.original_text, engine.original_text)
+        self.assertEqual(direct.conflict_status, ConflictStatus.NONE)
+        self.assertEqual(engine.conflict_status, ConflictStatus.NONE)
+        self.assertEqual(direct.conflict_status, engine.conflict_status)
+        self.assertEqual(direct.legal_date, date(2023, 1, 1))
+        self.assertEqual(engine.legal_date, date(2023, 1, 1))
+        self.assertEqual(direct.legal_date, engine.legal_date)
+        self.assertIsNone(direct.transaction_time)
+        self.assertIsNone(engine.transaction_time)
+        self.assertEqual(direct.transaction_time, engine.transaction_time)
+        self.assertEqual(
+            tuple(v.version_id for v in direct.candidates),
+            tuple(v.version_id for v in engine.candidates),
+        )
+        self.assertEqual(
+            tuple(v.version_id for v in direct.unknown_candidates),
+            tuple(v.version_id for v in engine.unknown_candidates),
+        )
+
+    def test_case09b_polarity_known_recorded_exact_both(self) -> None:
+        v2 = self._v2()
+        legacy = self._legacy(recorded_at=T1)
+        direct = provision_at([v2], "p1", date(2023, 1, 1), operations=[legacy])
+        engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01")
+        self.assertEqual(direct.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(engine.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_case09c_reason_per_path_exact(self) -> None:
+        v2 = self._v2()
+        legacy = self._legacy()
+        direct = provision_at([v2], "p1", date(2023, 1, 1), operations=[legacy])
+        engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01")
+        self.assertEqual(direct.reason, "PARTIALLY_RECONSTRUCTED")
+        self.assertEqual(engine.reason, "ok")
+
+    # CASE 10 (decision §4.4/R1-R3): transaction_time matrix, both paths
+    def test_case10a_unknown_recorded_with_transaction_time_downgrades_both(self) -> None:
+        v2 = self._v2()
+        legacy = self._legacy()  # recorded_at=None (R1)
+        txn = datetime(2024, 6, 1, tzinfo=UTC)
+        direct = provision_at([v2], "p1", date(2023, 1, 1), transaction_time=txn, operations=[legacy])
+        engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01", transaction_time=txn)
+        self.assertEqual(direct.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+        self.assertEqual(engine.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+
+    def test_case10b_recorded_after_query_time_exact_both(self) -> None:
+        v2 = self._v2()
+        legacy = self._legacy(recorded_at=datetime(2025, 1, 1, tzinfo=UTC))  # R2: after t
+        txn = datetime(2024, 6, 1, tzinfo=UTC)
+        direct = provision_at([v2], "p1", date(2023, 1, 1), transaction_time=txn, operations=[legacy])
+        engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01", transaction_time=txn)
+        self.assertEqual(direct.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(engine.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_case10c_recorded_before_query_time_exact_both(self) -> None:
+        v2 = self._v2()
+        legacy = self._legacy(recorded_at=datetime(2021, 1, 1, tzinfo=UTC))  # R3 boundary
+        txn = datetime(2024, 6, 1, tzinfo=UTC)
+        direct = provision_at([v2], "p1", date(2023, 1, 1), transaction_time=txn, operations=[legacy])
+        engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01", transaction_time=txn)
+        self.assertEqual(direct.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(engine.uncertainty, UncertaintyStatus.EXACT)
+
+    # CASE 11 (decision §2.5): evidence insufficiency outranks the downgrade
+    def test_case11a_evidence_insufficiency_precedes_legacy_direct(self) -> None:
+        from dataclasses import replace
+
+        v2 = replace(self._v2(), evidence_ids=("missing-ev",))
+        sel = provision_at(
+            [v2], "p1", date(2023, 1, 1),
+            known_evidence_ids={"other"}, operations=[self._legacy()],
+        )
+        self.assertEqual(sel.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+        self.assertNotEqual(sel.uncertainty, UncertaintyStatus.PARTIALLY_RECONSTRUCTED)
+
+    def test_case11b_engine_evidence_precedes_legacy(self) -> None:
+        v2 = self._v2()
+        engine = self._engine(v2, self._legacy(), evidence={})
+        result = engine.retrieve_provision_as_of("p1", "2023-01-01")
+        self.assertEqual(result.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+
+    # CASE 12 (decision §5): production call-site audit
+    def test_case12_production_selector_calls_must_pass_operations(self) -> None:
+        src_root = Path(__file__).resolve().parents[1] / "src" / "temporal_engine"
+        self.assertEqual(_audit_selector_calls(src_root), [])
+
+
+class F6Case12AuditV2(unittest.TestCase):
+    """D2b section 5.6 acceptance cases A12-1..A12-7 (synthetic sources)."""
+
+    def _src_root(self) -> Path:
+        return Path(__file__).resolve().parents[1] / "src" / "temporal_engine"
+
+    def test_a12_1_import_alias_caught_absolute_and_relative(self) -> None:
+        absolute = _selector_call_failures(
+            "query_alias.py",
+            "from temporal_engine.temporal import version_at as _va\n_va([], None)\n",
+        )
+        self.assertEqual(len(absolute), 1)
+        self.assertIn("query_alias.py:2:", absolute[0])
+        self.assertIn("_va", absolute[0])
+        self.assertIn("without operations=", absolute[0])
+        relative = _selector_call_failures(
+            "query_alias.py",
+            "from .temporal import provision_at as _p\n_p([], 'p1', None)\n",
+        )
+        self.assertEqual(len(relative), 1)
+        self.assertIn("query_alias.py:2:", relative[0])
+        self.assertIn("_p", relative[0])
+
+    def test_a12_2_attribute_call_caught(self) -> None:
+        failures = _selector_call_failures(
+            "synthetic_attr.py",
+            "import temporal_engine.temporal as t\nt.version_at([], None)\n",
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertIn("synthetic_attr.py:2:", failures[0])
+        self.assertIn("version_at", failures[0])
+
+    def test_a12_3_getattr_call_caught(self) -> None:
+        failures = _selector_call_failures(
+            "synthetic_getattr.py",
+            'import temporal_engine.temporal as t\ngetattr(t, "instrument_at")([], "i", None)\n',
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertIn("synthetic_getattr.py:2:", failures[0])
+        self.assertIn('getattr(t, "instrument_at")', failures[0])
+
+    def test_a12_4_import_alone_is_clean(self) -> None:
+        self.assertEqual(
+            _selector_call_failures(
+                "synthetic_import_only.py",
+                "from .temporal import version_at as _va\n",
+            ),
+            [],
+        )
+        self.assertEqual(
+            _selector_call_failures(
+                "synthetic_non_selector_import.py",
+                "from .temporal import MIN_TRANSACTION_TIME, is_known\n",
+            ),
+            [],
+        )
+
+    def test_a12_5_alias_with_operations_is_clean(self) -> None:
+        self.assertEqual(
+            _selector_call_failures(
+                "query_alias.py",
+                "from temporal_engine.temporal import version_at as _va\n"
+                "_va([], None, operations=[])\n",
+            ),
+            [],
+        )
+
+    def test_a12_6_exactly_one_exemption_on_real_tree(self) -> None:
+        # Count via the audit's own scan (test-only counter helper), so a
+        # second exemption cannot appear without failing here (section 5.4).
+        exempted = _audit_exempted_selector_calls(self._src_root())
+        self.assertEqual(len(exempted), 1)
+        self.assertIn("query.py:99", exempted[0])
+        self.assertIn("provision_at", exempted[0])
+
+    def test_a12_7_real_tree_is_green(self) -> None:
+        self.assertEqual(_audit_selector_calls(self._src_root()), [])
+
+
+class F6D2bOperationsNone(unittest.TestCase):
+    """D2b sections 4/5.6 D-01 family: operations=None raises ValueError."""
+
+    def _assert_rejected(self, thunk) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            thunk()
+        message = str(ctx.exception)
+        self.assertIn("None", message)
+        self.assertIn("operations=()", message)
+
+    def test_d01_provision_at_none_raises(self) -> None:
+        self._assert_rejected(
+            lambda: provision_at([], "p1", date(2023, 1, 1), operations=None)
+        )
+
+    def test_d01_version_at_none_raises(self) -> None:
+        self._assert_rejected(lambda: version_at([], None, operations=None))
+
+    def test_d01_at_legal_time_none_raises(self) -> None:
+        from temporal_engine.temporal import at_legal_time
+
+        self._assert_rejected(lambda: at_legal_time([], None, operations=None))
+
+    def test_d01_instrument_at_none_raises(self) -> None:
+        from temporal_engine.temporal import instrument_at
+
+        self._assert_rejected(
+            lambda: instrument_at([], "i", None, operations=None)
+        )
+
+    def test_d01_engine_operations_none_raises(self) -> None:
+        from temporal_engine.query import TemporalQueryEngine
+
+        self._assert_rejected(
+            lambda: TemporalQueryEngine(versions=[], operations=None)
+        )
+
+    def test_d01_empty_operations_still_return(self) -> None:
+        for ops in ((), []):
+            sel = provision_at([base()], "p1", date(2023, 1, 1), operations=ops)
+            self.assertEqual(sel.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_d01_none_raises_before_any_selection(self) -> None:
+        # Empty versions + unknown date would otherwise return an
+        # UNKNOWN_EFFECTIVE_DATE selection; the raise must come first.
+        self._assert_rejected(lambda: version_at([], None, operations=None))
+        self._assert_rejected(lambda: provision_at([], "p1", None, operations=None))
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ from __future__ import annotations
 import unittest
 from datetime import date, datetime, timezone
 
+from temporal_engine.corrections import Conflict
 from temporal_engine.amendments import (
-    Conflict,
     detect_conflicts,
     replay_amendments,
     resolve_conflict_as_authorized_reviewer,

@@ -28,14 +28,19 @@ jurisdiction data is embedded.
 """
 from __future__ import annotations
 
+import dataclasses
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from difflib import unified_diff
 from typing import Iterable, Mapping, Sequence
 
 from .domain import (
+    AmendmentOperation,
+    AmendmentOperationType,
     BitemporalInterval,
+    CommencementEvent,
+    ConditionFulfillment,
     ConflictStatus,
     DateKnowledge,
     DatePrecision,
@@ -58,6 +63,7 @@ from .domain import (
     ensure_utc,
     utc_now,
 )
+from .commencement import COMMENCEMENT_TYPES, CommencementStatus, commencement_gate
 
 __all__ = [
     # re-exported public domain primitives
@@ -85,6 +91,7 @@ __all__ = [
     "utc_now",
     # constants
     "MIN_TRANSACTION_TIME",
+    "REPLAY_EPOCH",
     "MAX_TRANSACTION_TIME",
     "UNKNOWN_DATE",
     "NOT_APPLICABLE_DATE",
@@ -118,10 +125,12 @@ __all__ = [
     # ordering
     "compare_legal_dates",
     "compare_dates",
+    "effective_order_date",
     "is_before",
     "is_on_or_before",
     "is_after",
     "is_on_or_after",
+    "operation_sort_key",
     "sort_known",
     "sort_known_first",
     # intervals
@@ -166,6 +175,9 @@ __all__ = [
 
 #: Explicit "no system time at all" lower bound (timezone-aware UTC).
 MIN_TRANSACTION_TIME: datetime = datetime(1, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+#: Deterministic system time used for reconstructed versions when no explicit
+#: ``recorded_at`` is supplied.  Never "now".
+REPLAY_EPOCH: datetime = MIN_TRANSACTION_TIME
 #: Explicit upper bound for system time (timezone-aware UTC).
 MAX_TRANSACTION_TIME: datetime = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)
 #: Explicit unknown legal date.
@@ -647,6 +659,164 @@ def _version_target_id(v: ProvisionVersion | InstrumentVersion) -> str:
     return v.instrument_id
 
 
+def _require_operations(operations: object) -> None:
+    """Reject ``None``: it is not a synonym for "no operation context"."""
+    if operations is None:
+        raise ValueError(
+            "operations must be a Sequence[AmendmentOperation]; got None. "
+            "Pass operations=() to assert that the caller has no operation context."
+        )
+
+
+def _require_commencements(commencements: object) -> None:
+    """Reject ``None``: it is not a synonym for "no commencement events"."""
+    if commencements is None:
+        raise ValueError(
+            "commencements must be a Sequence[CommencementEvent]; got None. "
+            "Pass commencements=() to assert that the caller has no commencement-event context."
+        )
+
+
+def _require_commencement_sources(storage: object, commencements: object) -> None:
+    """Reject two commencement authorities at once.
+
+    ``storage`` and an explicit non-empty ``commencements`` sequence are
+    alternative sources of commencement events.  Merging them would invent a
+    knowledge set no caller held; letting one silently win would ignore the
+    other.  A deliberate overlay is a named future mode, not default behaviour.
+    """
+    if storage is not None and commencements:
+        raise ValueError(
+            "storage and commencements are two commencement authorities; pass exactly one. "
+            f"Got storage={type(storage).__name__!r} and {len(commencements)} explicit commencement event(s)."
+        )
+
+
+def _require_condition_fulfillment_sources(storage: object, fulfillments: object) -> None:
+    """Reject two condition-fulfillment authorities at once, and ``None``.
+
+    ``storage`` and an explicit non-empty ``fulfillments`` sequence are
+    alternative sources of condition records.  Merging them would invent a
+    knowledge set no caller held; letting one silently win would ignore the
+    other.  ``None`` is rejected like ``commencements=None``: omission is
+    already the assertion ``()``.
+    """
+    if fulfillments is None:
+        raise ValueError(
+            "fulfillments must be a Sequence[ConditionFulfillment]; got None. "
+            "Pass fulfillments=() for no condition fulfillment context."
+        )
+    if storage is not None and fulfillments:
+        raise ValueError(
+            "storage and fulfillments are two condition-fulfillment authorities; pass exactly one. "
+            f"Got storage={type(storage).__name__!r} and {len(fulfillments)} explicit condition fulfillment(s)."
+        )
+
+
+def _legacy_operation_precedes(
+    operations: Sequence[AmendmentOperation],
+    target_id: str,
+    legal_date: date | None,
+) -> bool:
+    """True iff an operation with *unknown recorded time* may legally precede.
+
+    ``operations`` must not be ``None``; the boundary validates it
+    (``_require_operations``).
+    Unknown system time is the only gap this predicate closes: replay can place
+    a known ``recorded_at`` on the transaction timeline, but cannot place
+    ``None``.  A known effective date on/before the queried legal date is
+    therefore enough to refuse an EXACT reconstruction claim.
+    """
+    if legal_date is None:
+        return False
+    return any(
+        op.target_id == target_id
+        and getattr(op, "recorded_at", None) is None
+        and is_known(op.effective_date)
+        and op.effective_date.value is not None
+        and op.effective_date.value <= legal_date
+        for op in operations
+    )
+
+
+# temporal.py — the selector-side decision channel
+_BAD_COMMENCEMENT = frozenset({
+    CommencementStatus.CONDITIONAL,
+    CommencementStatus.CONFLICTING,
+    CommencementStatus.UNKNOWN_COMMENCEMENT,
+})
+
+def _correction_gate_relevant(
+    target_id: str,
+    operations: Sequence[AmendmentOperation],
+    known_at: datetime | None,
+) -> bool:
+    """True when a known correction can change the gate's raw verdict for target_id.
+
+    Conservative: any match refuses EXACT; it never proves EXACT.  Callers must
+    consult this only while uncertainty is still EXACT (both current call sites do).
+    """
+    by_id = {op.operation_id: op for op in operations}
+    for c in operations:
+        if c.operation_type is not AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
+            continue
+        if not c.corrects_operation_id:
+            continue
+        if known_at is not None and c.recorded_at is not None:
+            if ensure_system_time(c.recorded_at) > known_at:
+                continue
+        # recorded_at is None: selector fallback = known at the cutoff (conservative).
+        t = by_id.get(c.corrects_operation_id)
+        if t is None:
+            continue  # target not supplied: same blindness as the gate
+        p = c.payload or {}
+        field = p.get("field") or p.get("corrected_field")
+        merged_target = p.get("target_id") or t.target_id
+        if field == "target_id":
+            value = p.get("value", p.get("corrected_value"))
+            if value is not None:
+                merged_target = value
+        if target_id != t.target_id and target_id != merged_target:
+            continue
+        if (
+            t.operation_type in COMMENCEMENT_TYPES
+            or p.get("operation_type") in COMMENCEMENT_TYPES
+            or field in {"new_effective_date", "effective_date", "operation_type"}
+            or c.new_effective_date is not None
+        ):
+            return True
+    return False
+
+def commencement_uncertainty(
+    target_id: str,
+    operations: Sequence[AmendmentOperation],
+    commencements: Sequence[CommencementEvent] = (),
+    *,
+    known_at: datetime | None = None,
+    fulfillments: Sequence[ConditionFulfillment] = (),
+) -> tuple[UncertaintyStatus, ConflictStatus] | None:
+    """R-bad: refuse EXACT when the commencement gate replay honours is bad.
+
+    Returns (UNRESOLVED_AMENDMENT, CONFLICTING_SOURCES) for a CONFLICTING gate,
+    (UNRESOLVED_AMENDMENT, NONE) for CONDITIONAL/UNKNOWN_COMMENCEMENT, else None.
+    ``known_at`` is the query's transaction_time (None = no system-time filter).
+    Commencement events with unknown recorded time, or recorded after
+    ``known_at``, refuse EXACT; the events never grant it.  A conditioned
+    event refuses EXACT unless a supplied ``fulfillments`` record proves it
+    fulfilled by ``known_at``.
+    """
+    status, _date, _recorded = commencement_gate(
+        target_id, operations, commencements, known_at=known_at, fulfillments=fulfillments
+    )
+    if status is CommencementStatus.CONFLICTING:
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.CONFLICTING_SOURCES
+    if status is not None and status in _BAD_COMMENCEMENT:
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.NONE
+    if _correction_gate_relevant(target_id, operations, known_at):
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.NONE
+    return None
+
+
 def _version_transaction_key(v: ProvisionVersion | InstrumentVersion) -> tuple[datetime, str]:
     return (v.transaction.recorded_at, v.version_id)
 
@@ -863,6 +1033,9 @@ def version_at(
     query: TemporalQuery | None = None,
     identifier: str | None = None,
     known_evidence_ids: Iterable[str] | None = None,
+    operations: Sequence[AmendmentOperation] = (),
+    commencements: Sequence[CommencementEvent] = (),
+    fulfillments: Sequence[ConditionFulfillment] = (),
 ) -> VersionSelection:
     """Select a version at explicit legal time AND system time.
 
@@ -881,12 +1054,33 @@ def version_at(
       ``UncertaintyStatus.CONFLICTING_SOURCES``; a deterministic winner is
       still returned but never silently.
     * ``identifier`` optionally restricts to one provision/instrument id.
+    * ``operations`` are amendment operations known to the caller for the
+      same records. They are used only to refuse an EXACT claim when an
+      operation with unknown recorded time may legally precede the selected
+      version. Omitting them asserts that the caller has no operation
+      context; the selector cannot then detect that gap. Unlike
+      ``known_evidence_ids``, ``None`` is rejected: omission is already an
+      assertion (``()``), and ``None`` would assert on the caller's behalf.
+      ``operations`` should be the *effective* (post-correction) set; a
+      commencement op on the same target whose gate is conditional/
+      conflicting/unknown at ``transaction_time`` refuses EXACT
+      (``UNRESOLVED_AMENDMENT``); ``t`` is already normalized, ``None`` = no filter.
+    * ``commencements`` are commencement events known to the caller for the
+      same records, judged by the same gate: an event with unknown recorded
+      time, or recorded after ``transaction_time``, refuses EXACT;
+      ``None`` is rejected (pass ``commencements=()`` for no event context).
+    * ``fulfillments`` are condition-fulfillment records known to the caller,
+      judged by the same gate: only a record proving a conditioned event
+      fulfilled by ``transaction_time`` lets that event grant EXACT; the
+      free-text condition alone never does.
     """
 
     if query is not None:
         legal_date = query.legal_date
         transaction_time = query.transaction_time
         axis = query.axis
+    _require_operations(operations)
+    _require_commencements(commencements)
 
     seq: list[ProvisionVersion | InstrumentVersion] = list(versions)
     if identifier is not None:
@@ -1140,6 +1334,24 @@ def version_at(
         _known_evidence = set(known_evidence_ids)
         if any(eid not in _known_evidence for eid in winner.evidence_ids):
             uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
+
+    if (
+        winner is not None
+        and uncertainty == UncertaintyStatus.EXACT
+        and _legacy_operation_precedes(operations, _version_target_id(winner), as_of)
+    ):
+        # A legacy operation (recorded_at is None) may precede this version
+        # legally; an EXACT claim would hide that. Same predicate as the query engine.
+        uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
+
+    if winner is not None and uncertainty == UncertaintyStatus.EXACT:
+        _gate_uncertainty = commencement_uncertainty(
+            _version_target_id(winner), operations, commencements, known_at=t, fulfillments=fulfillments
+        )
+        if _gate_uncertainty is not None:
+            uncertainty, _gate_conflict = _gate_uncertainty
+            if _gate_conflict is not ConflictStatus.NONE:
+                conflict_status = _gate_conflict
 
     return VersionSelection(
         version=winner,
@@ -1420,3 +1632,75 @@ def normalize_text(text: str | None) -> str:
     normalized = unicodedata.normalize("NFC", text)
     # collapse all whitespace runs to a single space
     return " ".join(normalized.strip(_WHITESPACE).split())
+
+
+# ---------------------------------------------------------------------------
+# Shared ordering/evidence helpers moved verbatim from amendments in STEP08
+# and shared by ordering, replay and correction resolution.
+# ---------------------------------------------------------------------------
+
+
+def effective_order_date(op: AmendmentOperation) -> LegalDate:
+    """Legal date used for ordering an operation.
+
+    Operations order by their own ``effective_date`` (when they commence).
+    ``RETROACTIVE_EFFECT`` additionally applies its effect from a retroactive
+    ``new_effective_date`` (used for the created version's legal start), but
+    the op itself still orders by its own ``effective_date``.  Unknown dates
+    never sort as if known.
+    """
+
+    return op.effective_date
+
+
+def operation_sort_key(op: AmendmentOperation) -> tuple:
+    """Total deterministic ordering key."""
+
+    d = effective_order_date(op)
+    if is_known(d) and d.value is not None:
+        ord_value = d.value.toordinal()
+        known_rank = 0
+    else:
+        ord_value = 0
+        known_rank = 1  # unknown dates last; they are not applied anyway
+    return (
+        known_rank,
+        ord_value,
+        op.legal_order,
+        op.source_amendment_id,
+        op.operation_id,
+        op.operation_type.value,
+        op.target_id,
+    )
+
+
+def _operation_recorded_at(op: AmendmentOperation, fallback: datetime) -> datetime:
+    recorded = getattr(op, "recorded_at", None)
+    if recorded is not None:
+        return ensure_system_time(recorded, "operation.recorded_at")
+    return fallback
+
+
+def _operation_dedup_key(op: AmendmentOperation) -> tuple:
+    """Total, input-order-independent key for duplicate operation ids."""
+
+    payload_items = tuple(sorted((op.payload or {}).items()))
+    try:
+        normalized = replace(op, payload=dict(payload_items))
+        content_key = repr(dataclasses.astuple(normalized))
+    except Exception:
+        content_key = repr(payload_items)
+    return (
+        operation_sort_key(op),
+        _operation_recorded_at(op, REPLAY_EPOCH),
+        content_key,
+    )
+
+
+def _op_evidence(op: AmendmentOperation) -> tuple[str, ...]:
+    ids: list[str] = []
+    if op.evidence_id:
+        ids.append(op.evidence_id)
+    ids.extend(op.evidence_ids)
+    # deterministic, de-duplicated, preserve no order assumptions
+    return tuple(sorted(set(ids)))

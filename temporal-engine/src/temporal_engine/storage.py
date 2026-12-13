@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
 from .domain import (
+    AddressSource,
     AmendmentOperation,
     AmendmentOperationType,
     AuditRecord,
+    CommencementEvent,
+    ConditionFulfillment,
     ConflictStatus,
     DateKnowledge,
     DatePrecision,
@@ -25,14 +28,30 @@ from .domain import (
     LegalInterval,
     ProvisionVersion,
     Reversibility,
+    SlotAddress,
     TransactionInterval,
     ValidationStatus,
     ensure_utc,
+    legal_date_span,
 )
 from .security import redact_secrets
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "migrations" / "001_initial.sql"
 ROLLBACK_PATH = Path(__file__).resolve().parents[2] / "migrations" / "001_initial.rollback.sql"
+
+
+@dataclass(frozen=True)
+class CommencementEventList:
+    """Two-bucket commencement result.
+
+    ``known`` holds rows with a system time, ordered by
+    ``(recorded_at, event_id)``.  ``undated`` holds rows with no system time,
+    ordered by ``event_id`` for determinism only.  The buckets are never merged:
+    an unknown system time is a gap, not a row orderable against a cutoff.
+    """
+
+    known: tuple[CommencementEvent, ...]
+    undated: tuple[CommencementEvent, ...]
 
 
 class Storage(Protocol):
@@ -42,6 +61,49 @@ class Storage(Protocol):
     def list_amendment_operations(self, target_id: str | None = None) -> tuple[AmendmentOperation, ...]: ...
     def append_audit(self, record: AuditRecord) -> None: ...
     def audit_records(self) -> tuple[AuditRecord, ...]: ...
+    def append_commencement_event(self, event: CommencementEvent) -> None: ...
+    def list_commencement_events(
+        self, target_id: str | None = None, known_at: datetime | None = None
+    ) -> CommencementEventList: ...
+    def append_condition_fulfillment(self, fulfillment: ConditionFulfillment) -> None: ...
+    def list_condition_fulfillments(
+        self, known_at: datetime | None = None
+    ) -> tuple[ConditionFulfillment, ...]: ...
+
+
+def commencement_events_for(
+    storage: Storage,
+    target_id: str | None = None,
+    known_at: datetime | None = None,
+) -> tuple[CommencementEvent, ...]:
+    """Both storage buckets as one deterministic sequence: ``known`` then ``undated``.
+
+    This is the only place callers turn the two-bucket storage result into the
+    flat sequence the commencement gate takes, so nobody repeats the
+    "known + undated at the cutoff" step.  ``known_at`` is pushed into SQL
+    (indexed, inclusive) rather than filtered here; ``None`` fetches open.
+    Order carries no meaning: the gate takes the max over known dates and a
+    rank over bad statuses, and ``commencement_of`` sorts by ``event_id``
+    itself, so swapping the buckets cannot change a verdict.  This helper adds
+    no semantics; the gate remains the only meaning-maker.
+    """
+    events = storage.list_commencement_events(target_id=target_id, known_at=known_at)
+    return events.known + events.undated
+
+
+def condition_fulfillments_for(
+    storage: Storage,
+    known_at: datetime | None = None,
+) -> tuple[ConditionFulfillment, ...]:
+    """The one fetch for condition fulfillments; no semantic filtering.
+
+    ``known_at`` is pushed into SQL on ``recorded_at`` only (inclusive).  With
+    ``known_at=None`` the fetch is open and the gate applies each caller's
+    cutoff.  An open fetch may include undated records; the
+    verification helper ignores them, because an unknown system time is never
+    "known".  This helper adds no meaning: the gate owns the verdict.
+    """
+    return storage.list_condition_fulfillments(known_at=known_at)
 
 
 def _redact_details(details: dict) -> dict:
@@ -99,10 +161,92 @@ def _legal_date_from_json(value: dict[str, Any] | None, fallback: LegalDate | No
     )
 
 
+def _legal_date_json(value: LegalDate) -> str:
+    return _json(
+        {
+            "value": _iso(value.value),
+            "precision": value.precision.value,
+            "knowledge": value.knowledge.value,
+            "uncertainty": value.uncertainty,
+            "original_text": value.original_text,
+        }
+    )
+
+
+def _commencement_date_from_row(row: sqlite3.Row) -> LegalDate:
+    raw_json = row["commencement_date_json"]
+    if raw_json is not None:
+        return _legal_date_from_json(json.loads(raw_json))
+    raw_value = row["commencement_date"]
+    knowledge = DateKnowledge(row["commencement_knowledge"])
+    if raw_value is not None:
+        value = date.fromisoformat(raw_value)
+        if knowledge is DateKnowledge.KNOWN:
+            return LegalDate.known(value, DatePrecision.DAY)
+        if knowledge in (DateKnowledge.CONDITIONAL, DateKnowledge.CONFLICTING):
+            return LegalDate(
+                value=value, precision=DatePrecision.DAY, knowledge=knowledge
+            )
+        return LegalDate(
+            value=None, precision=DatePrecision.UNKNOWN, knowledge=knowledge
+        )
+    if knowledge is DateKnowledge.NOT_APPLICABLE:
+        return LegalDate.not_applicable()
+    if knowledge is DateKnowledge.KNOWN:
+        return LegalDate.unknown()
+    return LegalDate(
+        value=None, precision=DatePrecision.UNKNOWN, knowledge=knowledge
+    )
+
+
+def _commencement_event_from_row(row: sqlite3.Row) -> CommencementEvent:
+    return CommencementEvent(
+        event_id=row["event_id"],
+        target_id=row["target_id"],
+        commencement_date=_commencement_date_from_row(row),
+        condition=row["condition"],
+        unknown_date=bool(row["unknown_date"]),
+        evidence_id=row["evidence_id"],
+        source_amendment_id=row["source_amendment_id"],
+        recorded_at=_datetime_from_json(row["recorded_at"]),
+    )
+
+
+def _condition_fulfillment_from_row(row: sqlite3.Row) -> ConditionFulfillment:
+    return ConditionFulfillment(
+        fulfillment_id=row["fulfillment_id"],
+        condition_event_id=row["condition_event_id"],
+        fulfilled_at=_legal_date_from_json(json.loads(row["fulfilled_at_json"])),
+        evidence_id=row["evidence_id"],
+        source_amendment_id=row["source_amendment_id"],
+        recorded_at=_datetime_from_json(row["recorded_at"]),
+    )
+
+
 def _datetime_from_json(value: str | None) -> datetime | None:
     if value is None:
         return None
     return ensure_utc(datetime.fromisoformat(value))
+
+
+def _encode_slot_address(address: SlotAddress | None) -> str | None:
+    if address is None:
+        return None
+    return json.dumps(
+        [list(segment) for segment in address.segments],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _decode_slot_address(text: str | None) -> SlotAddress | None:
+    if text is None:
+        return None
+    try:
+        raw = json.loads(text)
+        return SlotAddress(tuple(tuple(pair) for pair in raw))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid slot_address JSON") from exc
 
 
 def _require_audit_timestamp(value: str | None, audit_id: str | None = None) -> datetime:
@@ -245,6 +389,78 @@ class SQLiteStorage:
                     self.connection.execute(
                         "ALTER TABLE amendment_operations ADD COLUMN recorded_at TEXT"
                     )
+            columns = {
+                row[1]
+                for row in self.connection.execute(
+                    "PRAGMA table_info(amendment_operations)"
+                ).fetchall()
+            }
+            if "slot_address" not in columns:
+                with self.connection:
+                    self.connection.execute(
+                        "ALTER TABLE amendment_operations ADD COLUMN slot_address TEXT"
+                    )
+            if "address_source" not in columns:
+                with self.connection:
+                    self.connection.execute(
+                        "ALTER TABLE amendment_operations ADD COLUMN address_source TEXT"
+                    )
+            commencement_columns = {
+                row[1]
+                for row in self.connection.execute(
+                    "PRAGMA table_info(commencement_events)"
+                ).fetchall()
+            }
+            with self.connection:
+                if "recorded_at" not in commencement_columns:
+                    self.connection.execute(
+                        "ALTER TABLE commencement_events ADD COLUMN recorded_at TEXT"
+                    )
+                if "commencement_lower" not in commencement_columns:
+                    self.connection.execute(
+                        "ALTER TABLE commencement_events ADD COLUMN commencement_lower TEXT"
+                    )
+                if "commencement_upper" not in commencement_columns:
+                    self.connection.execute(
+                        "ALTER TABLE commencement_events ADD COLUMN commencement_upper TEXT"
+                    )
+                if "precision_kind" not in commencement_columns:
+                    self.connection.execute(
+                        "ALTER TABLE commencement_events ADD COLUMN precision_kind TEXT"
+                    )
+                if "commencement_date_json" not in commencement_columns:
+                    self.connection.execute(
+                        "ALTER TABLE commencement_events ADD COLUMN commencement_date_json TEXT"
+                    )
+                self.connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_commencement_events_target_recorded "
+                    "ON commencement_events(target_id, recorded_at, event_id)"
+                )
+                self.connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_commencement_events_recorded "
+                    "ON commencement_events(recorded_at, event_id)"
+                )
+                self.connection.execute(
+                    "CREATE TABLE IF NOT EXISTS condition_fulfillments ("
+                    "fulfillment_id TEXT PRIMARY KEY, "
+                    "condition_event_id TEXT NOT NULL REFERENCES commencement_events(event_id), "
+                    "fulfilled_at_json TEXT NOT NULL, "
+                    "evidence_id TEXT NOT NULL REFERENCES evidence(evidence_id), "
+                    "source_amendment_id TEXT, "
+                    "recorded_at TEXT)"
+                )
+                self.connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_condition_fulfillments_event_recorded "
+                    "ON condition_fulfillments(condition_event_id, recorded_at)"
+                )
+                self.connection.execute(
+                    "CREATE TRIGGER IF NOT EXISTS condition_fulfillments_append_only_update "
+                    "BEFORE UPDATE ON condition_fulfillments BEGIN SELECT RAISE(ABORT, 'append-only'); END"
+                )
+                self.connection.execute(
+                    "CREATE TRIGGER IF NOT EXISTS condition_fulfillments_append_only_delete "
+                    "BEFORE DELETE ON condition_fulfillments BEGIN SELECT RAISE(ABORT, 'append-only'); END"
+                )
             return
         schema = self.schema_path.read_text(encoding="utf-8")
         with self.connection:
@@ -323,8 +539,8 @@ class SQLiteStorage:
                     new_provision_number, new_container, new_scope, new_effective_date,
                     new_effective_knowledge, new_effective_precision,
                     new_effective_uncertainty, new_effective_original_text,
-                    payload, evidence_ids, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    payload, evidence_ids, recorded_at, slot_address, address_source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     operation.operation_id,
@@ -362,6 +578,8 @@ class SQLiteStorage:
                     _json(dict(operation.payload)),
                     _json(list(operation.evidence_ids)),
                     _iso_dt(operation.recorded_at),
+                    _encode_slot_address(operation.slot_address),
+                    operation.address_source.value if operation.address_source is not None else None,
                 ),
             )
 
@@ -374,6 +592,127 @@ class SQLiteStorage:
         sql += " ORDER BY effective_date, legal_order, source_amendment_id, operation_id"
         rows = self.connection.execute(sql, params).fetchall()
         return tuple(_operation_from_row(row) for row in rows)
+
+    def append_commencement_event(self, event: CommencementEvent) -> None:
+        lower, upper = legal_date_span(event.commencement_date)
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO commencement_events(
+                    event_id, target_id, commencement_date, commencement_knowledge,
+                    condition, unknown_date, evidence_id, source_amendment_id,
+                    recorded_at, commencement_lower, commencement_upper,
+                    precision_kind, commencement_date_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.event_id,
+                    event.target_id,
+                    _iso(event.commencement_date.value),
+                    event.commencement_date.knowledge.value,
+                    event.condition,
+                    int(event.unknown_date),
+                    event.evidence_id,
+                    event.source_amendment_id,
+                    _iso_dt(event.recorded_at),
+                    _iso(lower),
+                    _iso(upper),
+                    event.commencement_date.precision.value,
+                    _legal_date_json(event.commencement_date),
+                ),
+            )
+
+    def list_commencement_events(
+        self, target_id: str | None = None, known_at: datetime | None = None
+    ) -> CommencementEventList:
+        """Return commencement events in two buckets.
+
+        ``known`` is ordered by ``(recorded_at, event_id)``.  ``undated`` is
+        ordered by ``event_id`` for determinism only.  With ``known_at``, ``known``
+        is limited to ``recorded_at <= known_at`` (inclusive); rows recorded after
+        the cutoff are in neither bucket.  ``undated`` is always returned in full:
+        an unknown system time is a gap, not an event from before the cutoff.  A
+        naive ``known_at`` raises ``ValueError``.
+        """
+        cutoff = _iso_dt(known_at)  # ensure_utc: naive -> ValueError
+
+        known_where = ["recorded_at IS NOT NULL"]
+        known_params: list[object] = []
+        undated_where = ["recorded_at IS NULL"]
+        undated_params: list[object] = []
+        if target_id is not None:
+            known_where.append("target_id = ?")
+            undated_where.append("target_id = ?")
+            known_params.append(target_id)
+            undated_params.append(target_id)
+        if cutoff is not None:
+            known_where.append("recorded_at <= ?")
+            known_params.append(cutoff)
+
+        known_rows = self.connection.execute(
+            "SELECT * FROM commencement_events WHERE "
+            + " AND ".join(known_where)
+            + " ORDER BY recorded_at, event_id",
+            tuple(known_params),
+        ).fetchall()
+        undated_rows = self.connection.execute(
+            "SELECT * FROM commencement_events WHERE "
+            + " AND ".join(undated_where)
+            + " ORDER BY event_id",
+            tuple(undated_params),
+        ).fetchall()
+        return CommencementEventList(
+            known=tuple(_commencement_event_from_row(row) for row in known_rows),
+            undated=tuple(_commencement_event_from_row(row) for row in undated_rows),
+        )
+
+    def append_condition_fulfillment(self, fulfillment: ConditionFulfillment) -> None:
+        if (
+            not fulfillment.fulfillment_id
+            or not fulfillment.condition_event_id
+            or not fulfillment.evidence_id
+        ):
+            raise ValueError(
+                "condition fulfillment requires fulfillment_id, "
+                "condition_event_id and evidence_id"
+            )
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO condition_fulfillments(
+                    fulfillment_id, condition_event_id, fulfilled_at_json,
+                    evidence_id, source_amendment_id, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    fulfillment.fulfillment_id,
+                    fulfillment.condition_event_id,
+                    _legal_date_json(fulfillment.fulfilled_at),
+                    fulfillment.evidence_id,
+                    fulfillment.source_amendment_id,
+                    _iso_dt(fulfillment.recorded_at),
+                ),
+            )
+
+    def list_condition_fulfillments(
+        self, known_at: datetime | None = None
+    ) -> tuple[ConditionFulfillment, ...]:
+        """All records, or only ``recorded_at <= known_at`` (inclusive).
+
+        The SQL filter is on ``recorded_at`` only; ``target_id``, condition
+        text, evidence and fulfillment date are never filtered in SQL.  A
+        naive ``known_at`` raises ``ValueError``; undated rows are excluded by
+        a cutoff and returned by an open fetch.
+        """
+        cutoff = _iso_dt(known_at)  # ensure_utc: naive -> ValueError
+        sql = "SELECT * FROM condition_fulfillments"
+        params: tuple[object, ...] = ()
+        if cutoff is not None:
+            sql += " WHERE recorded_at <= ?"
+            params = (cutoff,)
+        sql += " ORDER BY condition_event_id, recorded_at, fulfillment_id"
+        rows = self.connection.execute(sql, params).fetchall()
+        return tuple(_condition_fulfillment_from_row(row) for row in rows)
 
     def append_audit(self, record: AuditRecord) -> None:
         with self.connection:
@@ -452,6 +791,8 @@ def _operation_from_row(row: sqlite3.Row) -> AmendmentOperation:
         payload=json.loads(row["payload"]),
         evidence_ids=tuple(json.loads(row["evidence_ids"])),
         recorded_at=_datetime_from_json(row["recorded_at"]) if "recorded_at" in keys and row["recorded_at"] else None,
+        slot_address=_decode_slot_address(row["slot_address"]) if "slot_address" in keys else None,
+        address_source=AddressSource(row["address_source"]) if "address_source" in keys and row["address_source"] is not None else None,
     )
 
 

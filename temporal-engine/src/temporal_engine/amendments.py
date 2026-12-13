@@ -43,17 +43,18 @@ Guarantees
 """
 from __future__ import annotations
 
-import dataclasses
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import Enum
 from typing import Mapping, Sequence
 
 from .domain import (
+    AddressSource,
     AmendmentInstrument,
     AmendmentOperation,
     AmendmentOperationType,
     CommencementEvent,
+    ConditionFulfillment,
     ConflictResolution,
     ConflictStatus,
     DateKnowledge,
@@ -67,21 +68,50 @@ from .domain import (
     LegalInterval,
     LegalProvision,
     ProvisionVersion,
+    SlotAddress,
+    SlotRelation,
+    WHOLE_TARGET,
+    legal_date_span,
     RepealEvent,
     Reversibility,
     TransactionInterval,
     TransitionalProvision,
     UncertaintyStatus,
     ValidationStatus,
+    ensure_utc,
+)
+# Names preserved by alias: the gate lives in .commencement (single home).
+from .commencement import (
+    COMMENCEMENT_TYPES as _COMMENCEMENT_TYPES,
+    CommencementStatus,
+    commencement_gate as _commencement_gate,
+    legal_date_kind as _legal_date_kind,
+    verified_condition_event_ids,
+)
+from .corrections import (
+    Conflict,
+    Correction,
+    _merge_correction,
+    apply_corrections,
 )
 from .security import Approval, ApprovalRequiredError
+from .storage import commencement_events_for, condition_fulfillments_for
 from .temporal import (
     MIN_TRANSACTION_TIME,
+    REPLAY_EPOCH,
+    _op_evidence,
+    _operation_dedup_key,
+    _operation_recorded_at,
+    _require_commencement_sources,
+    _require_condition_fulfillment_sources,
+    _require_commencements,
+    effective_order_date,
     ensure_system_time,
     is_known,
     known_date,
     normalize_text,
     not_applicable_date,
+    operation_sort_key,
     unknown_date,
 )
 
@@ -98,13 +128,9 @@ __all__ = [
     "ValidationIssue",
     "OperationApplication",
     "AppliedOperation",
-    "Conflict",
-    "Correction",
-    "CorrectionResolution",
     "CommencementResult",
     "ReplayedProvision",
     "ReplayResult",
-    "REPLAY_EPOCH",
     "replay_amendments",
     "replay",
     "replay_operations",
@@ -112,23 +138,23 @@ __all__ = [
     "apply_operation",
     "apply_operations",
     "apply_amendment",
-    "apply_corrections",
-    "resolve_corrections",
-    "correct_operation",
     "order_operations",
     "sort_operations",
-    "operation_sort_key",
-    "effective_order_date",
     "detect_conflicts",
     "validate_operation",
     "is_valid_operation",
     "commencement_of",
     "ordered_operations",
+    "PartialOrder",
+    "UnorderablePair",
+    "OrderingCause",
+    "OrderRelation",
+    "OrderingDateStrategy",
+    "TotalizationStrategy",
+    "operation_partial_order",
+    "operation_ordering_date",
 ]
 
-#: Deterministic system time used for reconstructed versions when no explicit
-#: ``recorded_at`` is supplied.  Never "now".
-REPLAY_EPOCH: datetime = MIN_TRANSACTION_TIME
 
 _TEXT_MUTATING = frozenset(
     {
@@ -152,32 +178,6 @@ _NON_TEXT = frozenset(
         AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
     }
 )
-
-_COMMENCEMENT_TYPES = frozenset(
-    {
-        AmendmentOperationType.DELAY_COMMENCEMENT,
-        AmendmentOperationType.SET_EFFECTIVE_DATE,
-    }
-)
-
-
-# ---------------------------------------------------------------------------
-# Enums
-# ---------------------------------------------------------------------------
-
-
-class CommencementStatus(str, Enum):
-    """Whether (and when) something commences.  Missing is never "in force"."""
-
-    KNOWN = "KNOWN"
-    KNOWN_COMMENCED = "KNOWN_COMMENCED"
-    COMMENCED = "KNOWN_COMMENCED"
-    NOT_YET_COMMENCED = "NOT_YET_COMMENCED"
-    MISSING_COMMENCEMENT = "MISSING_COMMENCEMENT"
-    UNKNOWN_COMMENCEMENT = "UNKNOWN_COMMENCEMENT"
-    CONDITIONAL = "CONDITIONAL"
-    CONFLICTING = "CONFLICTING"
-    NOT_APPLICABLE = "NOT_APPLICABLE"
 
 
 # ---------------------------------------------------------------------------
@@ -237,55 +237,22 @@ class AppliedOperation:
 
 
 @dataclass(frozen=True)
-class Conflict:
-    """A detected conflict; conflicting operations are not silently applied."""
-
-    conflict_id: str
-    kind: str
-    target_id: str
-    operation_ids: tuple[str, ...]
-    description: str
-    conflict_status: ConflictStatus = ConflictStatus.UNRESOLVED
-    evidence_ids: tuple[str, ...] = ()
-    source_amendment_ids: tuple[str, ...] = ()
-    resolution: str | None = None
-
-
-@dataclass(frozen=True)
-class Correction:
-    """A recorded correction of a previous amendment operation."""
-
-    correction_operation_id: str
-    corrects_operation_id: str
-    corrected_fields: tuple[str, ...]
-    previous_values: Mapping[str, str]
-    corrected_values: Mapping[str, str]
-    correction_relationship: str | None
-    effective_date: LegalDate
-    evidence_ids: tuple[str, ...]
-    source_amendment_id: str
-    chain: tuple[str, ...] = ()
-    status: ExecutionStatus = ExecutionStatus.APPLIED
-    note: str | None = None
-
-
-@dataclass(frozen=True)
-class CorrectionResolution:
-    """Result of resolving ``CORRECT_PREVIOUS_AMENDMENT`` operations."""
-
-    effective_operations: tuple[AmendmentOperation, ...]
-    corrections: tuple[Correction, ...]
-    invalid: tuple[Correction, ...] = ()
-    conflicts: tuple[Conflict, ...] = ()
-
-
-@dataclass(frozen=True)
 class CommencementResult:
-    """Commencement analysis for one target."""
+    """Commencement analysis for one target.
+
+    ``commencement_date`` is the known legal date, or ``None`` for a
+    ``CONDITIONAL`` result: an unresolved conditioned event (or another
+    conditional source) has no known commencement date to claim.  The
+    conditioned event's appointed date, when representable as a single
+    calendar day, is carried separately in ``provisional_date`` as a
+    plain ``datetime.date`` with no knowledge/precision semantics, so
+    no temporal calculation can consume it as a ``LegalDate``; it is
+    display-only provenance for the unresolved condition (STEP12 C1).
+    """
 
     target_id: str
     status: CommencementStatus
-    commencement_date: LegalDate
+    commencement_date: LegalDate | None = None
     condition: str | None = None
     event_ids: tuple[str, ...] = ()
     evidence_ids: tuple[str, ...] = ()
@@ -293,6 +260,18 @@ class CommencementResult:
     delayed: bool = False
     retroactive: bool = False
     reason: str = ""
+
+    # Structural cause codes, sorted and deduplicated: EVENT_UNKNOWN,
+    # OPERATION_UNKNOWN, INSTRUMENT_UNKNOWN, MISSING_AMENDMENT,
+    # CONDITION_UNRESOLVED.
+    missing_causes: tuple[str, ...] = ()
+
+    # Display-only appointed date of an unresolved conditioned event,
+    # as a plain calendar date (STEP12 C1) — never a LegalDate, so no
+    # temporal calculation can read it as a known date.  Set only from
+    # an unverified conditioned explicit event with a single-DAY date;
+    # None when no such event exists or none is representable.
+    provisional_date: date | None = None
 
     @property
     def missing(self) -> bool:
@@ -378,108 +357,12 @@ class ReplayResult:
 # ---------------------------------------------------------------------------
 
 
-def effective_order_date(op: AmendmentOperation) -> LegalDate:
-    """Legal date used for ordering an operation.
-
-    Operations order by their own ``effective_date`` (when they commence).
-    ``RETROACTIVE_EFFECT`` additionally applies its effect from a retroactive
-    ``new_effective_date`` (used for the created version's legal start), but
-    the op itself still orders by its own ``effective_date``.  Unknown dates
-    never sort as if known.
-    """
-
-    return op.effective_date
-
-
 def _effective_known(op: AmendmentOperation) -> bool:
     d = effective_order_date(op)
     return is_known(d) and d.value is not None
 
 
-def operation_sort_key(op: AmendmentOperation) -> tuple:
-    """Total deterministic ordering key."""
-
-    d = effective_order_date(op)
-    if is_known(d) and d.value is not None:
-        ord_value = d.value.toordinal()
-        known_rank = 0
-    else:
-        ord_value = 0
-        known_rank = 1  # unknown dates last; they are not applied anyway
-    return (
-        known_rank,
-        ord_value,
-        op.legal_order,
-        op.source_amendment_id,
-        op.operation_id,
-        op.operation_type.value,
-        op.target_id,
-    )
-
-
-def order_operations(operations: Sequence[AmendmentOperation]) -> list[AmendmentOperation]:
-    """Stable deterministic ordering, independent of input order."""
-
-    return sorted(operations, key=operation_sort_key)
-
-
-def sort_operations(operations: Sequence[AmendmentOperation]) -> list[AmendmentOperation]:
-    return order_operations(operations)
-
-
-def ordered_operations(operations: Sequence[AmendmentOperation]) -> list[AmendmentOperation]:
-    return order_operations(operations)
-
-
-# Correction-overridable scalar fields on AmendmentOperation.
-# NOTE: a correction op's own ``operation_type`` (always
-# CORRECT_PREVIOUS_AMENDMENT), ``target_id``, ``corrects_operation_id``,
-# ``source_amendment_id``, ``evidence_id``/``evidence_ids``, ``legal_order``,
-# ``conflict_status``, ``validation_status``, ``execution_status``,
-# ``reversibility`` and ``correction_relationship`` describe the *correction*,
-# not corrected values; they are NOT used to overwrite the corrected op.
-# Corrected operation_type is supported via payload={"operation_type": ...};
-# re-targeting via payload={"target_id": ...}; ordering via payload.
-_CORRECTION_FIELDS = (
-    "original_text_reference",
-    "resulting_text_reference",
-    "old_text",
-    "new_text",
-    "insert_text",
-    "delete_text",
-    "repeal_text",
-    "new_provision_number",
-    "new_container",
-    "new_scope",
-)
-
-_OPERATION_FIELD_NAMES = frozenset(f.name for f in dataclasses.fields(AmendmentOperation))
 _CORRECT_EFFECTIVE_FROM = "new_effective_date"  # correction overrides target effective
-
-
-def _field_str(v: object) -> str:
-    if v is None:
-        return ""
-    if isinstance(v, Enum):
-        return v.value
-    if isinstance(v, LegalDate):
-        return v.value.isoformat() if v.value else v.knowledge.value
-    return str(v)
-
-
-def _correction_sort_key(c: AmendmentOperation) -> tuple:
-    return (
-        operation_sort_key(c),
-        c.corrects_operation_id or "",
-        c.operation_id,
-    )
-
-
-def _operation_recorded_at(op: AmendmentOperation, fallback: datetime) -> datetime:
-    recorded = getattr(op, "recorded_at", None)
-    if recorded is not None:
-        return ensure_system_time(recorded, "operation.recorded_at")
-    return fallback
 
 
 def _operation_known_at(op: AmendmentOperation, fallback: datetime | None) -> datetime | None:
@@ -497,20 +380,258 @@ def _operation_known_at(op: AmendmentOperation, fallback: datetime | None) -> da
     return fallback
 
 
-def _operation_dedup_key(op: AmendmentOperation) -> tuple:
-    """Total, input-order-independent key for duplicate operation ids."""
+class OrderingDateStrategy(str, Enum):
+    """Which date an operation takes when it is ordered."""
+    NOMINAL = "NOMINAL"      # the operation's own effective_date
+    ADJUSTED = "ADJUSTED"    # retroactive / commencement-adjusted legal effect
 
-    payload_items = tuple(sorted((op.payload or {}).items()))
-    try:
-        normalized = replace(op, payload=dict(payload_items))
-        content_key = repr(dataclasses.astuple(normalized))
-    except Exception:
-        content_key = repr(payload_items)
+
+class OrderingCause(str, Enum):
+    UNKNOWN = "UNKNOWN"
+    CONDITIONAL = "CONDITIONAL"
+    CONFLICTING = "CONFLICTING"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    BEFORE_RECORD = "BEFORE_RECORD"
+    OVERLAPPING_RANGE = "OVERLAPPING_RANGE"
+
+
+class OrderRelation(str, Enum):
+    BEFORE = "BEFORE"
+    AFTER = "AFTER"
+    EQUAL = "EQUAL"
+    UNORDERABLE = "UNORDERABLE"
+
+
+class TotalizationStrategy(str, Enum):
+    """Explicit policy for turning a partial order into a total sequence.
+
+    Only the legacy deterministic tiebreak is implemented.  ``RECORDED`` was
+    considered and is deliberately deferred: no caller needs it, and the
+    missing-``recorded_at`` policy would be a new owner decision.
+    """
+    TIEBREAK = "TIEBREAK"
+
+
+@dataclass(frozen=True)
+class UnorderablePair:
+    first_id: str
+    second_id: str
+    cause: OrderingCause
+
+
+@dataclass(frozen=True)
+class PartialOrder:
+    operations: tuple[AmendmentOperation, ...]              # canonical identity order, input-order independent
+    spans: tuple[tuple[str, date | None, date | None, OrderingCause | None], ...]
+    ordered: tuple[AmendmentOperation, ...]                  # deterministic linear extension, not a comparability claim
+    unorderable: tuple[UnorderablePair, ...]                 # every undecided pair, with cause; never dropped
+
+    def relation(self, first_id: str, second_id: str) -> tuple[OrderRelation, OrderingCause | None]:
+        """Temporal relation of two operations.
+
+        ``EQUAL`` for an operation against itself and for two distinct
+        operations only when both carry identical DAY dates.
+        """
+        spans = {s[0]: (s[1], s[2], s[3]) for s in self.spans}
+        try:
+            a = spans[first_id]
+            b = spans[second_id]
+        except KeyError as exc:
+            raise KeyError(f"operation {exc.args[0]!r} is not in this partial order") from None
+        if first_id == second_id:
+            return (OrderRelation.EQUAL, None)
+        return _compare_order_spans(a, b)
+
+    def total(self, *, strategy: TotalizationStrategy = TotalizationStrategy.TIEBREAK) -> tuple[AmendmentOperation, ...]:
+        """Opt-in total sequence.  ``TIEBREAK`` is the only policy implemented.
+
+        This is a presentation policy, not a legal claim: consult
+        ``fully_ordered``/``unorderable`` before treating the order as law.
+        Unknown/conditional/... operations sort last exactly as the legacy
+        key did and are never applied by replay.
+        """
+        if strategy is not TotalizationStrategy.TIEBREAK:
+            raise ValueError(f"unsupported totalization strategy: {strategy!r}")
+        return self.ordered
+
+    @property
+    def fully_ordered(self) -> bool:
+        return not self.unorderable
+
+
+def operation_ordering_date(
+    op: AmendmentOperation,
+    *,
+    strategy: OrderingDateStrategy = OrderingDateStrategy.ADJUSTED,
+    operations: Sequence[AmendmentOperation] = (),
+    commencements: Sequence[CommencementEvent] = (),
+    known_at: datetime | None = None,
+    gate_cache: dict[tuple[str, str | None], tuple[CommencementStatus | None, LegalDate | None, datetime | None]] | None = None,
+    fulfillments: Sequence[ConditionFulfillment] = (),
+) -> LegalDate:
+    """The date an operation takes under the named strategy.
+
+    ADJUSTED: RETROACTIVE_EFFECT and commencement operations order by a known
+    new_effective_date; text operations move to the commencement gate date only
+    when the gate is KNOWN_COMMENCED, known, and later than their own date;
+    corrections never move.  NOMINAL: effective_order_date (legacy view).
+
+    A ``gate_cache`` must not outlive one fulfillment set: its key does not
+    include ``fulfillments``, so a cache built for one set of condition
+    records must never be reused for another.
+    """
+    nominal = effective_order_date(op)
+    if strategy is OrderingDateStrategy.NOMINAL:
+        return nominal
+    if strategy is not OrderingDateStrategy.ADJUSTED:
+        raise ValueError(f"unknown ordering date strategy: {strategy!r}")
+    if op.operation_type is AmendmentOperationType.RETROACTIVE_EFFECT or op.operation_type in _COMMENCEMENT_TYPES:
+        nd = op.new_effective_date
+        if nd is not None and is_known(nd):
+            return nd
+        return nominal
+    if op.operation_type is AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
+        return nominal
+    cache = gate_cache if gate_cache is not None else {}
+    op_known_at = _operation_known_at(op, known_at)
+    cache_key = (op.target_id, op_known_at.isoformat() if op_known_at is not None else None)
+    if cache_key not in cache:
+        cache[cache_key] = _commencement_gate(op.target_id, operations, commencements, known_at=op_known_at, fulfillments=fulfillments)
+    gate_status, gate_date, _gate_recorded = cache[cache_key]
+    if (
+        gate_status is CommencementStatus.KNOWN_COMMENCED
+        and gate_date is not None
+        and is_known(gate_date)
+        and is_known(nominal)
+        and gate_date.value is not None
+        and nominal.value is not None
+        and gate_date.value > nominal.value
+    ):
+        return gate_date
+    return nominal
+
+
+_ORDERING_CAUSE_BY_KNOWLEDGE = {
+    DateKnowledge.UNKNOWN: OrderingCause.UNKNOWN,
+    DateKnowledge.CONDITIONAL: OrderingCause.CONDITIONAL,
+    DateKnowledge.CONFLICTING: OrderingCause.CONFLICTING,
+    DateKnowledge.NOT_APPLICABLE: OrderingCause.NOT_APPLICABLE,
+    DateKnowledge.BEFORE_RECORD: OrderingCause.BEFORE_RECORD,
+}
+
+_CAUSE_PRIORITY: tuple[OrderingCause, ...] = (
+    OrderingCause.OVERLAPPING_RANGE,   # highest; only possible with two concrete coarse spans
+    OrderingCause.CONFLICTING,
+    OrderingCause.CONDITIONAL,
+    OrderingCause.UNKNOWN,
+    OrderingCause.NOT_APPLICABLE,
+    OrderingCause.BEFORE_RECORD,
+)
+_CAUSE_RANK = {cause: rank for rank, cause in enumerate(_CAUSE_PRIORITY)}
+
+
+def _dominant_cause(*causes: OrderingCause) -> OrderingCause:
+    return min(causes, key=_CAUSE_RANK.__getitem__)
+
+
+def _ordering_cause(d: LegalDate) -> OrderingCause | None:
+    if is_known(d):
+        return None
+    return _ORDERING_CAUSE_BY_KNOWLEDGE.get(d.knowledge, OrderingCause.UNKNOWN)
+
+
+def _legal_date_span(
+    d: LegalDate,
+) -> tuple[date | None, date | None, OrderingCause | None]:
+    """[start, end_exclusive) for a known date; (None, None, cause) otherwise."""
+    lower, upper = legal_date_span(d)
+    if lower is None:
+        return (None, None, _ordering_cause(d))
+    return (lower, upper, None)
+
+
+def _compare_order_spans(
+    a: tuple[date | None, date | None, OrderingCause | None],
+    b: tuple[date | None, date | None, OrderingCause | None],
+) -> tuple[OrderRelation, OrderingCause | None]:
+    a_start, a_end, a_cause = a
+    b_start, b_end, b_cause = b
+    if a_cause is not None or b_cause is not None:
+        if a_cause is None:
+            return (OrderRelation.UNORDERABLE, b_cause)
+        if b_cause is None:
+            return (OrderRelation.UNORDERABLE, a_cause)
+        return (OrderRelation.UNORDERABLE, _dominant_cause(a_cause, b_cause))
+    assert a_start is not None and a_end is not None
+    assert b_start is not None and b_end is not None
+    # EQUAL first: an equal DAY span also satisfies ``a_end <= b_start``.
+    if a_start == b_start and a_end == b_end and (a_end - a_start) == timedelta(days=1):
+        return (OrderRelation.EQUAL, None)
+    if a_end <= b_start:
+        return (OrderRelation.BEFORE, None)
+    if b_end <= a_start:
+        return (OrderRelation.AFTER, None)
+    return (OrderRelation.UNORDERABLE, OrderingCause.OVERLAPPING_RANGE)
+
+
+def _order_total_key(op: AmendmentOperation, span: tuple[date | None, date | None, OrderingCause | None]) -> tuple:
+    start, end, cause = span
+    if cause is not None or start is None or end is None:
+        unknown_rank, start_ord, end_ord = 1, 0, 0
+    else:
+        unknown_rank, start_ord, end_ord = 0, start.toordinal(), end.toordinal()
     return (
-        operation_sort_key(op),
-        _operation_recorded_at(op, REPLAY_EPOCH),
-        content_key,
+        unknown_rank, start_ord, end_ord,
+        op.legal_order, op.source_amendment_id, op.operation_id, op.operation_type.value, op.target_id,
     )
+
+
+def operation_partial_order(
+    operations: Sequence[AmendmentOperation],
+    *,
+    strategy: OrderingDateStrategy = OrderingDateStrategy.ADJUSTED,
+    commencements: Sequence[CommencementEvent] = (),
+    known_at: datetime | None = None,
+    gate_cache: dict[tuple[str, str | None], tuple[CommencementStatus | None, LegalDate | None, datetime | None]] | None = None,
+    fulfillments: Sequence[ConditionFulfillment] = (),
+) -> PartialOrder:
+    cache = gate_cache if gate_cache is not None else {}
+    ops = tuple(sorted(operations, key=operation_sort_key))   # canonical identity order (nominal key, not a legal claim)
+    dates = tuple(
+        operation_ordering_date(
+            op, strategy=strategy, operations=operations, commencements=commencements,
+            known_at=known_at, gate_cache=cache, fulfillments=fulfillments,
+        )
+        for op in ops
+    )
+    spans = tuple((op.operation_id, *_legal_date_span(d)) for op, d in zip(ops, dates))
+    span_by_id = {s[0]: (s[1], s[2], s[3]) for s in spans}
+    unorderable: list[UnorderablePair] = []
+    for i, a in enumerate(ops):
+        for b in ops[i + 1:]:
+            relation, cause = _compare_order_spans(span_by_id[a.operation_id], span_by_id[b.operation_id])
+            if relation is OrderRelation.UNORDERABLE:
+                assert cause is not None
+                first, second = sorted((a.operation_id, b.operation_id))
+                unorderable.append(UnorderablePair(first, second, cause))
+    unorderable.sort(key=lambda p: (p.first_id, p.second_id))
+    ordered = tuple(sorted(ops, key=lambda op: _order_total_key(op, span_by_id[op.operation_id])))
+    return PartialOrder(operations=ops, spans=spans, ordered=ordered, unorderable=tuple(unorderable))
+
+
+def order_operations(operations: Sequence[AmendmentOperation]) -> PartialOrder:
+    """Ordering on the adjusted legal date by default (see operation_partial_order)."""
+    return operation_partial_order(operations)
+
+
+def sort_operations(operations: Sequence[AmendmentOperation]) -> list[AmendmentOperation]:
+    """List wrapper; totalizes with TIEBREAK (see PartialOrder.total)."""
+    return list(order_operations(operations).total())
+
+
+def ordered_operations(operations: Sequence[AmendmentOperation]) -> list[AmendmentOperation]:
+    """List wrapper; totalizes with TIEBREAK (see PartialOrder.total)."""
+    return list(order_operations(operations).total())
 
 
 def _corrected_text(
@@ -548,346 +669,6 @@ def _corrected_text(
     return fallback_text
 
 
-def _merge_correction(target: AmendmentOperation, correction: AmendmentOperation) -> tuple[AmendmentOperation, list[str], dict[str, str], dict[str, str]]:
-    """Merge ``correction`` onto ``target``.  Returns (new_target, changed, before, after)."""
-
-    changes: dict = {}
-    before: dict[str, str] = {}
-    after: dict[str, str] = {}
-
-    def consider(fname: str, current, new_value, key: str | None = None) -> None:
-        if new_value is None:
-            return
-        k = key or fname
-        if current != new_value:
-            before[k] = _field_str(current)
-            after[k] = _field_str(new_value)
-            changes[fname] = new_value
-
-    for fname in _CORRECTION_FIELDS:
-        consider(fname, getattr(target, fname), getattr(correction, fname))
-
-    # A correction can correct the corrected operation's effective date.
-    if correction.new_effective_date is not None:
-        consider("effective_date", target.effective_date, correction.new_effective_date, key="effective_date")
-
-    # Payload keys merge over target payload; explicit payload corrections.
-    merged_payload = dict(target.payload or {})
-    if correction.payload and isinstance(correction.payload, Mapping):
-        # reserved meta keys are not copied into target payload
-        for k, v in correction.payload.items():
-            if k in {"field", "corrected_field", "value", "corrected_value"}:
-                continue
-            if merged_payload.get(k) != v:
-                before[f"payload.{k}"] = _field_str(merged_payload.get(k))
-                after[f"payload.{k}"] = _field_str(v)
-                merged_payload[k] = v
-        # payload={"field": X, "value": Y} style correction onto a field
-        fname = correction.payload.get("field") or correction.payload.get("corrected_field")
-        if isinstance(fname, str) and ("value" in correction.payload or "corrected_value" in correction.payload):
-            value = correction.payload.get("value", correction.payload.get("corrected_value"))
-            before[fname] = _field_str(getattr(target, fname, merged_payload.get(fname)))
-            after[fname] = _field_str(value)
-            if fname in _OPERATION_FIELD_NAMES and fname != "payload":
-                changes[fname] = value
-        # payload={"operation_type": X} re-types corrected op
-        if isinstance(correction.payload, Mapping) and "operation_type" in correction.payload:
-            raw = correction.payload["operation_type"]
-            try:
-                changes["operation_type"] = AmendmentOperationType(raw)
-            except ValueError:
-                changes["operation_type"] = raw  # replace() will fail -> flagged invalid
-        # payload={"target_id": X} re-targets corrected op
-        if isinstance(correction.payload, Mapping) and "target_id" in correction.payload:
-            changes["target_id"] = correction.payload["target_id"]
-        if merged_payload != target.payload:
-            changes["payload"] = merged_payload
-
-    changes.setdefault("payload", merged_payload)
-
-    # only keep keys that are real AmendmentOperation fields
-    safe_changes = {k: v for k, v in changes.items() if k in _OPERATION_FIELD_NAMES}
-    try:
-        new_target = replace(target, **safe_changes)
-    except (TypeError, ValueError):
-        # Invalid corrected field values (e.g. bad enum) -> keep target; caller flags conflict.
-        return target, [], before, after
-    changed_fields = sorted(set(before) | set(after))
-    return new_target, changed_fields, before, after
-
-
-def apply_corrections(operations: Sequence[AmendmentOperation]) -> CorrectionResolution:
-    """Resolve ``CORRECT_PREVIOUS_AMENDMENT`` operations deterministically.
-
-    * Corrections target operations by ``corrects_operation_id``.
-    * Unknown correction targets -> invalid correction (recorded), target
-      stream unaffected.
-    * Self-targeting and correction cycles -> conflict; cycle members are
-      excluded from the effective stream and flagged, never silently applied.
-    * Correction-on-correction chains are resolved (a correction may correct
-      another correction).
-    * Contradictory corrections on the same field of the same target -> both
-      applied in deterministic order; the field-level conflict is flagged.
-      The winner is the deterministically-last correction; never silent.
-    * Correction operations themselves are not applied to provision text;
-      they only modify earlier operations.  Output ordering is re-derived
-      later; outputs are sorted for determinism.
-
-    This resolver is retained for metadata/compatibility.  ``replay_amendments``
-    now uses its validation/conflict results but builds the legal chain from
-    the original operations and appends correction overlays afterwards, so a
-    correction does not rewrite the pre-correction system belief.
-    """
-
-    ops = list(operations)
-    # Duplicate operation ids: deterministic; keep first by sort key, flag.
-    seen_ids: dict[str, AmendmentOperation] = {}
-    duplicate_conflicts: list[Conflict] = []
-    unique_ops: list[AmendmentOperation] = []
-    for op in sorted(ops, key=_operation_dedup_key):
-        if op.operation_id in seen_ids:
-            duplicate_conflicts.append(
-                Conflict(
-                    conflict_id=f"duplicate-operation-id:{op.operation_id}",
-                    kind="DUPLICATE_OPERATION_ID",
-                    target_id=op.target_id,
-                    operation_ids=(op.operation_id,),
-                    description=f"duplicate operation_id {op.operation_id!r}; keeping deterministic first",
-                    conflict_status=ConflictStatus.CONFLICTING_SOURCES,
-                    evidence_ids=_op_evidence(op),
-                    source_amendment_ids=(op.source_amendment_id,),
-                )
-            )
-            continue
-        seen_ids[op.operation_id] = op
-        unique_ops.append(op)
-
-    all_ids = set(seen_ids)
-    corrections_ops = sorted(
-        [o for o in unique_ops if o.operation_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT],
-        key=_correction_sort_key,
-    )
-    base_ops = [o for o in unique_ops if o.operation_type != AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT]
-    corr_by_id = {c.operation_id: c for c in corrections_ops}
-
-    invalid_corrections: list[Correction] = []
-    conflicts: list[Conflict] = list(duplicate_conflicts)
-    applied_corrections: list[Correction] = []
-    # track field-level corrections per (target, field) to flag contradictions
-    field_values: dict[tuple[str, str], list[tuple[str, str]]] = {}
-
-    # corrected correction ids -> which corrections correct them
-    correction_map: dict[str, list[AmendmentOperation]] = {}
-    for c in corrections_ops:
-        target = c.corrects_operation_id
-        if target is None or target == "":
-            invalid_corrections.append(
-                Correction(
-                    correction_operation_id=c.operation_id,
-                    corrects_operation_id=target or "",
-                    corrected_fields=(),
-                    previous_values={},
-                    corrected_values={},
-                    correction_relationship=c.correction_relationship,
-                    effective_date=c.effective_date,
-                    evidence_ids=_op_evidence(c),
-                    source_amendment_id=c.source_amendment_id,
-                    status=ExecutionStatus.INVALID,
-                    note="CORRECT_PREVIOUS_AMENDMENT requires corrects_operation_id",
-                )
-            )
-            continue
-        if target == c.operation_id:
-            invalid_corrections.append(
-                Correction(
-                    correction_operation_id=c.operation_id,
-                    corrects_operation_id=target,
-                    corrected_fields=(),
-                    previous_values={},
-                    corrected_values={},
-                    correction_relationship=c.correction_relationship,
-                    effective_date=c.effective_date,
-                    evidence_ids=_op_evidence(c),
-                    source_amendment_id=c.source_amendment_id,
-                    status=ExecutionStatus.INVALID,
-                    note="correction cannot correct itself",
-                )
-            )
-            continue
-        if target not in all_ids:
-            invalid_corrections.append(
-                Correction(
-                    correction_operation_id=c.operation_id,
-                    corrects_operation_id=target,
-                    corrected_fields=(),
-                    previous_values={},
-                    corrected_values={},
-                    correction_relationship=c.correction_relationship,
-                    effective_date=c.effective_date,
-                    evidence_ids=_op_evidence(c),
-                    source_amendment_id=c.source_amendment_id,
-                    status=ExecutionStatus.INVALID,
-                    note=f"correction target {target!r} not found; invalid correction target",
-                )
-            )
-            continue
-        correction_map.setdefault(target, []).append(c)
-
-    # Resolve effective correction ops (corrections on corrections), cycle-safe.
-    resolved_corr: dict[str, AmendmentOperation] = {}
-    cycle_members: set[str] = set()
-
-    def resolve_correction(cid: str, visiting: frozenset[str]) -> AmendmentOperation:
-        if cid in resolved_corr:
-            return resolved_corr[cid]
-        c = corr_by_id[cid]
-        if cid in visiting:
-            cycle_members.update(visiting | {cid})
-            return c
-        cur = c
-        incoming = sorted(correction_map.get(cid, []), key=_correction_sort_key)
-        for inc in incoming:
-            if inc.operation_id == cid:
-                continue
-            inc_resolved = resolve_correction(inc.operation_id, visiting | {cid})
-            merged, changed, before, after = _merge_correction(cur, inc_resolved)
-            cur = merged
-            # correction-on-correction is itself recorded
-            applied_corrections.append(
-                Correction(
-                    correction_operation_id=inc.operation_id,
-                    corrects_operation_id=cid,
-                    corrected_fields=tuple(changed),
-                    previous_values=before,
-                    corrected_values=after,
-                    correction_relationship=inc_resolved.correction_relationship,
-                    effective_date=inc_resolved.effective_date,
-                    evidence_ids=_op_evidence(inc_resolved),
-                    source_amendment_id=inc_resolved.source_amendment_id,
-                    chain=(cid, inc.operation_id),
-                    status=ExecutionStatus.APPLIED,
-                    note="correction on correction",
-                )
-            )
-        resolved_corr[cid] = cur
-        return cur
-
-    for c in corrections_ops:
-        if c.operation_id in {x.correction_operation_id for x in invalid_corrections}:
-            continue
-        resolve_correction(c.operation_id, frozenset())
-
-    if cycle_members:
-        conflicts.append(
-            Conflict(
-                conflict_id="correction-cycle",
-                kind="CORRECTION_CYCLE",
-                target_id="",
-                operation_ids=tuple(sorted(cycle_members)),
-                description="cycle in correction-on-correction references; corrections not applied",
-                conflict_status=ConflictStatus.UNRESOLVED,
-            )
-        )
-
-    # Apply corrections to base (non-correction) operations.
-    effective: dict[str, AmendmentOperation] = {o.operation_id: o for o in base_ops}
-    originals: dict[str, AmendmentOperation] = {o.operation_id: o for o in base_ops}
-
-    for target_id in sorted(list(correction_map.keys())):
-        if target_id in cycle_members:
-            continue
-        # if the target is itself a correction, it's handled inside resolve_correction;
-        # corrections on corrections don't directly alter a base op here.
-        if target_id in corr_by_id and target_id not in effective:
-            continue
-        if target_id not in effective:
-            continue
-        cur = effective[target_id]
-        chain: list[str] = []
-        incoming = sorted(correction_map.get(target_id, []), key=_correction_sort_key)
-        for inc in incoming:
-            inc_id = inc.operation_id
-            if inc_id in cycle_members:
-                continue
-            inc_resolved = resolved_corr.get(inc_id, inc)
-            merged, changed, before, after = _merge_correction(cur, inc_resolved)
-            cur = merged
-            chain.append(inc_id)
-            applied_corrections.append(
-                Correction(
-                    correction_operation_id=inc_id,
-                    corrects_operation_id=target_id,
-                    corrected_fields=tuple(changed),
-                    previous_values=before,
-                    corrected_values=after,
-                    correction_relationship=inc_resolved.correction_relationship,
-                    effective_date=inc_resolved.effective_date,
-                    evidence_ids=_op_evidence(inc_resolved),
-                    source_amendment_id=inc_resolved.source_amendment_id,
-                    chain=tuple(chain),
-                    status=ExecutionStatus.APPLIED,
-                )
-            )
-            for f in changed:
-                key = (target_id, f)
-                field_values.setdefault(key, []).append((inc_id, after.get(f, "")))
-        effective[target_id] = cur
-
-    # Flag contradictory corrections on same field of same target.
-    for (target_id, fname), vals in sorted(field_values.items()):
-        distinct = sorted({v for _, v in vals})
-        if len(distinct) > 1:
-            ids = tuple(sorted(cid for cid, _ in vals))
-            conflicts.append(
-                Conflict(
-                    conflict_id=f"correction-conflict:{target_id}:{fname}",
-                    kind="CONTRADICTORY_CORRECTIONS",
-                    target_id=target_id,
-                    operation_ids=ids,
-                    description=f"conflicting corrections on {fname} of {target_id!r}: {distinct}; deterministic last applied",
-                    conflict_status=ConflictStatus.CONFLICTING_SOURCES,
-                )
-            )
-
-    effective_ops = tuple(sorted(effective.values(), key=operation_sort_key))
-    corrections_sorted = tuple(sorted(applied_corrections, key=lambda c: (c.corrects_operation_id, c.correction_operation_id)))
-    invalid_sorted = tuple(sorted(invalid_corrections, key=lambda c: c.correction_operation_id))
-    conflicts_sorted = tuple(sorted(conflicts, key=lambda c: c.conflict_id))
-    return CorrectionResolution(
-        effective_operations=effective_ops,
-        corrections=corrections_sorted,
-        invalid=invalid_sorted,
-        conflicts=conflicts_sorted,
-    )
-
-
-def resolve_corrections(operations: Sequence[AmendmentOperation]) -> CorrectionResolution:
-    return apply_corrections(operations)
-
-
-def correct_operation(
-    operation: AmendmentOperation,
-    correction: AmendmentOperation,
-) -> tuple[AmendmentOperation, Correction]:
-    """Apply a single correction operation to ``operation``."""
-
-    res = apply_corrections([operation, correction])
-    merged = next((o for o in res.effective_operations if o.operation_id == operation.operation_id), operation)
-    corr = res.corrections[0] if res.corrections else Correction(
-        correction_operation_id=correction.operation_id,
-        corrects_operation_id=operation.operation_id,
-        corrected_fields=(),
-        previous_values={},
-        corrected_values={},
-        correction_relationship=correction.correction_relationship,
-        effective_date=correction.effective_date,
-        evidence_ids=_op_evidence(correction),
-        source_amendment_id=correction.source_amendment_id,
-        status=ExecutionStatus.INVALID,
-    )
-    return merged, corr
-
-
 # ---------------------------------------------------------------------------
 # Evidence
 # ---------------------------------------------------------------------------
@@ -895,15 +676,6 @@ def correct_operation(
 
 def _is_nonempty_str(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
-
-
-def _op_evidence(op: AmendmentOperation) -> tuple[str, ...]:
-    ids: list[str] = []
-    if op.evidence_id:
-        ids.append(op.evidence_id)
-    ids.extend(op.evidence_ids)
-    # deterministic, de-duplicated, preserve no order assumptions
-    return tuple(sorted(set(ids)))
 
 
 # ---------------------------------------------------------------------------
@@ -1021,96 +793,190 @@ def _op_conflict_signature(op: AmendmentOperation) -> tuple:
     )
 
 
-def _compatible(a: AmendmentOperation, b: AmendmentOperation) -> bool:
-    if a.operation_id == b.operation_id:
-        return True
-    # repeal vs anything mutating same target in same slot -> incompatible
-    repeals = {AmendmentOperationType.REPEAL_PROVISION, AmendmentOperationType.REPEAL_INSTRUMENT}
-    if (a.operation_type in repeals) != (b.operation_type in repeals):
-        return False
-    if a.operation_type in repeals and b.operation_type in repeals:
-        return True
-    if a.operation_type != b.operation_type:
-        return False
-    return _op_conflict_signature(a) == _op_conflict_signature(b)
+_TEXT_SLOT_TYPES = frozenset({
+    AmendmentOperationType.REPLACE_TEXT,
+    AmendmentOperationType.DELETE_TEXT,
+    AmendmentOperationType.RETROACTIVE_EFFECT,
+})
+_REPEAL_TYPES = frozenset({
+    AmendmentOperationType.REPEAL_PROVISION,
+    AmendmentOperationType.REPEAL_INSTRUMENT,
+})
+_METADATA_TYPES = frozenset({
+    AmendmentOperationType.RENUMBER_PROVISION,
+    AmendmentOperationType.MOVE_PROVISION,
+    AmendmentOperationType.MODIFY_SCOPE,
+})
 
 
-def detect_conflicts(operations: Sequence[AmendmentOperation]) -> tuple[Conflict, ...]:
-    """Detect conflicts among operations (same target + same effective slot)."""
+def _slot_relation(a: AmendmentOperation, b: AmendmentOperation) -> SlotRelation:
+    a_meta = a.operation_type in _METADATA_TYPES
+    b_meta = b.operation_type in _METADATA_TYPES
+    if a_meta or b_meta:
+        if a_meta and b_meta:
+            return (
+                SlotRelation.EQUAL
+                if a.operation_type is b.operation_type
+                else SlotRelation.DISJOINT
+            )
+        meta, other = (a, b) if a_meta else (b, a)
+        if other.operation_type in _REPEAL_TYPES or other.slot_address == WHOLE_TARGET:
+            return SlotRelation.CONTAINS if meta is a else SlotRelation.CONTAINED
+        # Metadata is a field-level operation, not a document position.  Only a
+        # repeal or an explicit SlotAddress(()) (handled above) covers it; a
+        # specific or unaddressed document op does not.
+        return SlotRelation.DISJOINT
+    a_whole = a.operation_type in _REPEAL_TYPES or a.slot_address == WHOLE_TARGET
+    b_whole = b.operation_type in _REPEAL_TYPES or b.slot_address == WHOLE_TARGET
+    if a_whole and b_whole:
+        return SlotRelation.EQUAL
+    if a_whole:
+        return SlotRelation.CONTAINS
+    if b_whole:
+        return SlotRelation.CONTAINED
+    if a.slot_address is None or b.slot_address is None:
+        return SlotRelation.UNKNOWN
+    return a.slot_address.relation(b.slot_address)
 
+
+def _h6_group(op: AmendmentOperation) -> tuple[str, object]:
+    if op.slot_address is not None:
+        return ("address", op.slot_address)
+    return ("text", op.old_text)
+
+
+def _same_slot_conflict(a: AmendmentOperation, b: AmendmentOperation, kind: str, detail: str, *, conflict_status: ConflictStatus = ConflictStatus.CONFLICTING_SOURCES) -> Conflict:
+    ids = tuple(sorted((a.operation_id, b.operation_id)))
+    status = conflict_status
+    description_detail = detail
+    if conflict_status is ConflictStatus.CONFLICTING_SOURCES and (
+        a.address_source is AddressSource.DERIVED or b.address_source is AddressSource.DERIVED
+    ):
+        kind = f"{kind}_PROVISIONAL"
+        status = ConflictStatus.POSSIBLE_CONFLICT
+        description_detail = f"{detail} (provisional: address is DERIVED)"
+    return Conflict(
+        conflict_id=f"{kind.lower()}:{a.target_id}:{ids[0]}:{ids[1]}",
+        kind=kind,
+        target_id=a.target_id,
+        operation_ids=ids,
+        description=f"operations {ids[0]!r} and {ids[1]!r} on target {a.target_id!r}: {description_detail}",
+        conflict_status=status,
+        evidence_ids=tuple(sorted(set(_op_evidence(a) + _op_evidence(b)))),
+        source_amendment_ids=tuple(sorted({a.source_amendment_id, b.source_amendment_id})),
+    )
+
+
+def _slot_unknown_conflict(a: AmendmentOperation, b: AmendmentOperation) -> Conflict:
+    if a.address_source is AddressSource.DERIVED or b.address_source is AddressSource.DERIVED:
+        return _same_slot_conflict(
+            a, b, "SLOT_UNKNOWN_PROVISIONAL",
+            "slot address unknown and derived; not applied pending slot identity (provisional)",
+            conflict_status=ConflictStatus.POSSIBLE_CONFLICT,
+        )
+    return _same_slot_conflict(
+        a, b, "SLOT_UNKNOWN",
+        "slot address unknown (unaddressed or gapped); not applied pending slot identity",
+        conflict_status=ConflictStatus.POSSIBLE_CONFLICT,
+    )
+
+
+def detect_conflicts(
+    operations: Sequence[AmendmentOperation],
+    *,
+    strategy: OrderingDateStrategy = OrderingDateStrategy.ADJUSTED,
+    commencements: Sequence[CommencementEvent] = (),
+    known_at: datetime | None = None,
+    fulfillments: Sequence[ConditionFulfillment] = (),
+) -> tuple[Conflict, ...]:
+    """Conflicts on the modified position: same slot and the order does not decide."""
+    partial = operation_partial_order(
+        operations, strategy=strategy, commencements=commencements, known_at=known_at, fulfillments=fulfillments
+    )
+    candidates = [
+        op for op in partial.operations
+        if op.operation_type not in _COMMENCEMENT_TYPES
+        and op.operation_type is not AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT
+    ]
     conflicts: list[Conflict] = []
-    slots: dict[tuple[str, int, int], list[AmendmentOperation]] = {}
-    ordered_ops = order_operations(operations)
-    for op in ordered_ops:
-        if op.operation_type in _COMMENCEMENT_TYPES or op.operation_type == AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
-            continue
-        if not _effective_known(op):
-            continue  # unknown-date ops are unresolved, not silently conflicting
-        d = effective_order_date(op)
-        assert d.value is not None
-        slot = (op.target_id, d.value.toordinal(), op.legal_order)
-        slots.setdefault(slot, []).append(op)
+    for i, a in enumerate(candidates):
+        for b in candidates[i + 1:]:
+            if a.operation_id == b.operation_id or a.target_id != b.target_id:
+                continue
+            relation, cause = partial.relation(a.operation_id, b.operation_id)
+            if relation is OrderRelation.UNORDERABLE and cause is OrderingCause.UNKNOWN:
+                continue                      # unknown date is not a slot judgment
+            if relation is OrderRelation.EQUAL and a.legal_order != b.legal_order:
+                continue                      # editorial order decides
+            if _op_conflict_signature(a) == _op_conflict_signature(b):
+                continue                      # identical effect: nothing to decide (amendment 7)
+            slot = _slot_relation(a, b)
+            if slot is SlotRelation.DISJOINT:
+                continue
+            if slot is SlotRelation.UNKNOWN:
+                if relation in (OrderRelation.UNORDERABLE, OrderRelation.EQUAL):
+                    conflicts.append(_slot_unknown_conflict(a, b))
+                continue                      # BEFORE/AFTER is decided; no new conflict surface
+            # ---- same slot: the existing order-rule table, unchanged ----
+            if relation is OrderRelation.UNORDERABLE:
+                assert cause is not None
+                conflicts.append(_same_slot_conflict(
+                    a, b, "SAME_SLOT_UNORDERABLE",
+                    f"order is undecidable ({cause.value}); neither operation is applied",
+                ))
+            elif relation is OrderRelation.EQUAL:
+                conflicts.append(_same_slot_conflict(
+                    a, b, "SAME_SLOT_AMBIGUOUS",
+                    "same adjusted legal date and same legal_order with different effects",
+                ))
+            else:
+                earlier, later = (a, b) if relation is OrderRelation.BEFORE else (b, a)
+                if earlier.operation_type in _REPEAL_TYPES and later.operation_type in _TEXT_SLOT_TYPES:
+                    conflicts.append(_same_slot_conflict(
+                        a, b, "SAME_SLOT_INCOMPATIBLE",
+                        "a repeal precedes a later amendment of the same position",
+                    ))
 
-    for (target_id, ordinal, legal_order), group in sorted(slots.items()):
-        if len(group) < 2:
+    # H6: alternate successors to the same baseline, even when their adjusted
+    # dates are ordered.  Hybrid grouping: by slot address when present,
+    # otherwise by old_text exactly as before; mixed pairs never group.
+    baseline_groups: dict[tuple[str, int, tuple[str, object]], list[AmendmentOperation]] = {}
+    for op in partial.operations:
+        if op.operation_type is not AmendmentOperationType.REPLACE_TEXT:
             continue
-        # pairwise incompatibility
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                a, b = group[i], group[j]
-                if not _compatible(a, b):
-                    ids = tuple(sorted((a.operation_id, b.operation_id)))
-                    conflicts.append(
-                        Conflict(
-                            conflict_id=f"same-slot:{target_id}:{ordinal}:{legal_order}:{ids[0]}:{ids[1]}",
-                            kind="SAME_SLOT_INCOMPATIBLE",
-                            target_id=target_id,
-                            operation_ids=ids,
-                            description=(
-                                f"incompatible operations {ids[0]!r} and {ids[1]!r} on target {target_id!r} "
-                                f"at same effective slot; neither applied"
-                            ),
-                            conflict_status=ConflictStatus.CONFLICTING_SOURCES,
-                            evidence_ids=tuple(sorted(set(_op_evidence(a) + _op_evidence(b)))),
-                            source_amendment_ids=tuple(sorted({a.source_amendment_id, b.source_amendment_id})),
-                        )
-                    )
-
-    # H6: two REPLACE_TEXT operations at different effective dates that both
-    # claim to transform the same baseline old_text into different results are
-    # alternate successors to that baseline, not a coherent legal sequence.
-    baseline_groups: dict[tuple[str, int, str], list[AmendmentOperation]] = {}
-    for op in ordered_ops:
-        if op.operation_type != AmendmentOperationType.REPLACE_TEXT:
+        if op.slot_address is None and op.old_text is None:
             continue
-        if op.old_text is None or not _effective_known(op):
-            continue
-        baseline_groups.setdefault((op.target_id, op.legal_order, op.old_text), []).append(op)
-    for (target_id, legal_order, _old_text), group in sorted(baseline_groups.items()):
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                a, b = group[i], group[j]
-                da, db = effective_order_date(a), effective_order_date(b)
-                if da.value is None or db.value is None or da.value == db.value:
-                    continue
+        baseline_groups.setdefault((op.target_id, op.legal_order, _h6_group(op)), []).append(op)
+    for (target_id, legal_order, _group_key), group in sorted(
+        baseline_groups.items(),
+        key=lambda item: (item[0][0], item[0][1], item[0][2][0], repr(item[0][2][1])),
+    ):
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                relation, _cause = partial.relation(a.operation_id, b.operation_id)
+                if relation not in (OrderRelation.BEFORE, OrderRelation.AFTER):
+                    continue  # EQUAL/overlap is the slot rule's job; do not double-report
                 if a.new_text == b.new_text:
                     continue
                 ids = tuple(sorted((a.operation_id, b.operation_id)))
-                conflicts.append(
-                    Conflict(
-                        conflict_id=f"cross-slot-baseline:{target_id}:{legal_order}:{ids[0]}:{ids[1]}",
-                        kind="CONFLICTING_EFFECTIVE_DATES",
-                        target_id=target_id,
-                        operation_ids=ids,
-                        description=(
-                            f"operations {ids[0]!r} and {ids[1]!r} claim alternate replacements "
-                            f"of the same baseline text on target {target_id!r} at different effective dates"
-                        ),
-                        conflict_status=ConflictStatus.CONFLICTING_SOURCES,
-                        evidence_ids=tuple(sorted(set(_op_evidence(a) + _op_evidence(b)))),
-                        source_amendment_ids=tuple(sorted({a.source_amendment_id, b.source_amendment_id})),
-                    )
+                provisional = (
+                    a.address_source is AddressSource.DERIVED
+                    or b.address_source is AddressSource.DERIVED
                 )
+                conflicts.append(Conflict(
+                    conflict_id=f"cross-slot-baseline:{target_id}:{legal_order}:{ids[0]}:{ids[1]}",
+                    kind="CONFLICTING_EFFECTIVE_DATES_PROVISIONAL" if provisional else "CONFLICTING_EFFECTIVE_DATES",
+                    target_id=target_id,
+                    operation_ids=ids,
+                    description=(
+                        f"operations {ids[0]!r} and {ids[1]!r} claim alternate replacements "
+                        f"of the same baseline text on target {target_id!r} at different adjusted legal dates"
+                        + (" (provisional: address is DERIVED)" if provisional else "")
+                    ),
+                    conflict_status=ConflictStatus.POSSIBLE_CONFLICT if provisional else ConflictStatus.CONFLICTING_SOURCES,
+                    evidence_ids=tuple(sorted(set(_op_evidence(a) + _op_evidence(b)))),
+                    source_amendment_ids=tuple(sorted({a.source_amendment_id, b.source_amendment_id})),
+                ))
     return tuple(sorted(conflicts, key=lambda c: c.conflict_id))
 
 
@@ -1195,90 +1061,6 @@ def resolve_conflict_as_authorized_reviewer(
 # ---------------------------------------------------------------------------
 
 
-def _legal_date_kind(d: LegalDate) -> CommencementStatus:
-    if d.knowledge == DateKnowledge.KNOWN and d.value is not None:
-        return CommencementStatus.KNOWN_COMMENCED
-    if d.knowledge == DateKnowledge.UNKNOWN:
-        return CommencementStatus.UNKNOWN_COMMENCEMENT
-    if d.knowledge == DateKnowledge.NOT_APPLICABLE:
-        return CommencementStatus.NOT_APPLICABLE
-    if d.knowledge == DateKnowledge.BEFORE_RECORD:
-        return CommencementStatus.KNOWN_COMMENCED
-    if d.knowledge == DateKnowledge.CONFLICTING:
-        return CommencementStatus.CONFLICTING
-    if d.knowledge == DateKnowledge.CONDITIONAL:
-        return CommencementStatus.CONDITIONAL
-    return CommencementStatus.UNKNOWN_COMMENCEMENT
-
-
-def _commencement_gate(
-    target_id: str,
-    operations: Sequence[AmendmentOperation],
-    commencements: Sequence[CommencementEvent],
-    *,
-    known_at: datetime | None = None,
-) -> tuple[CommencementStatus | None, LegalDate | None, datetime | None]:
-    """Earliest/latest safe commencement gate for text operations on a target.
-
-    Only explicit commencement events and honourable DELAY/SET operations for
-    the target participate.  When ``known_at`` is given, delay operations
-    recorded after it (or with a non-pending/invalid/conflicted input status)
-    do not gate yet.  A conditional/conflicting/unknown commencement date
-    fails closed (returned status, no date); with several known delay/set
-    dates the latest is the safe gate (text cannot commence before it).
-    """
-
-    known_dates: list[LegalDate] = []
-    known_recorded: list[datetime] = []
-    bad_status: CommencementStatus | None = None
-
-    def _consider(d: LegalDate | None) -> None:
-        nonlocal bad_status
-        if d is None:
-            bad_status = CommencementStatus.UNKNOWN_COMMENCEMENT
-            return
-        kind = _legal_date_kind(d)
-        if kind == CommencementStatus.KNOWN_COMMENCED:
-            known_dates.append(d)
-            return
-        # Conflicting dominates conditional, which dominates unknown.
-        rank = {
-            CommencementStatus.UNKNOWN_COMMENCEMENT: 0,
-            CommencementStatus.CONDITIONAL: 1,
-            CommencementStatus.CONFLICTING: 2,
-        }
-        if kind in rank and (
-            bad_status is None or rank[kind] > rank.get(bad_status, -1)  # type: ignore[arg-type]
-        ):
-            bad_status = kind
-
-    for ev in commencements:
-        if ev.target_id == target_id:
-            _consider(None if ev.unknown_date else ev.commencement_date)
-    for op in operations:
-        if op.target_id != target_id or op.operation_type not in _COMMENCEMENT_TYPES:
-            continue
-        if op.execution_status != ExecutionStatus.PENDING:
-            continue
-        if op.validation_status == ValidationStatus.INVALID:
-            continue
-        if op.conflict_status in {ConflictStatus.CONFLICTING_SOURCES, ConflictStatus.UNRESOLVED}:
-            continue
-        op_recorded = getattr(op, "recorded_at", None)
-        if known_at is not None and op_recorded is not None and ensure_system_time(op_recorded) > known_at:
-            continue
-        if op_recorded is not None:
-            known_recorded.append(ensure_system_time(op_recorded))
-        _consider(op.new_effective_date)
-
-    if bad_status is not None:
-        return bad_status, None, (max(known_recorded) if known_recorded else None)
-    if known_dates:
-        chosen = max(known_dates, key=lambda d: d.value or date.min)
-        return CommencementStatus.KNOWN_COMMENCED, chosen, (max(known_recorded) if known_recorded else None)
-    return None, None, None
-
-
 def commencement_of(
     target_id: str,
     *,
@@ -1289,6 +1071,8 @@ def commencement_of(
     amendments: Sequence[AmendmentInstrument] = (),
     instruments: Sequence[LegalInstrument] = (),
     as_of_legal: date | None = None,
+    known_at: datetime | None = None,
+    fulfillments: Sequence[ConditionFulfillment] = (),
 ) -> CommencementResult:
     """Determine commencement status for ``target_id``.  Missing is explicit.
 
@@ -1296,6 +1080,15 @@ def commencement_of(
     ``SET_EFFECTIVE_DATE``/``DELAY_COMMENCEMENT`` operations, then
     :class:`LegalInstrument`/:class:`AmendmentInstrument` fields.  Conflicting
     sources -> ``CommencementStatus.CONFLICTING``.  Nothing -> ``MISSING_COMMENCEMENT``.
+    ``known_at`` is the caller's system-time cutoff: events recorded after it
+    are not known yet and contribute nothing; an event with unknown recorded
+    time is missing, never "known".
+
+    ``KNOWN_WITH_UNKNOWN_COMMENCEMENT`` means a concrete date is known while at
+    least one source is unknown; the date is the earliest known date and the
+    status is analysis, not a safety gate.  The gate's
+    ``UNKNOWN_COMMENCEMENT`` is a fail-closed verdict with no date and is never
+    returned here.
     """
 
     evidence_ids: list[str] = []
@@ -1306,30 +1099,66 @@ def commencement_of(
     conditions: list[str] = []
 
     known_dates: list[LegalDate] = []
+    provisional_dates: list[date] = []
     missing_flag = False
+    missing_causes: set[str] = set()
     conditional_flag = False
     conflicting_flag = False
     npa_flag = False
 
     # 1. explicit commencement events for this target
+    verified_ids = verified_condition_event_ids(
+        commencements, fulfillments, known_at
+    )
     for ev in sorted(
         [e for e in commencements if e.target_id == target_id],
         key=lambda e: (e.event_id,),
     ):
+        if (
+            ev.recorded_at is not None
+            and known_at is not None
+            and ensure_utc(ev.recorded_at) > known_at
+        ):
+            continue
+        condition_text = getattr(ev, "condition", None)
+        condition_unresolved = bool(condition_text) and ev.event_id not in verified_ids
+        if condition_text:
+            conditions.append(condition_text)
+        if condition_unresolved:
+            conditional_flag = True
+            missing_flag = True
+            missing_causes.add("CONDITION_UNRESOLVED")
+        if ev.recorded_at is None:
+            missing_flag = True
+            missing_causes.add("EVENT_UNKNOWN")
+            continue
         event_ids.append(ev.event_id)
         if ev.evidence_id:
             evidence_ids.append(ev.evidence_id)
         if ev.source_amendment_id:
             source_amendments.append(ev.source_amendment_id)
-        if ev.condition:
-            conditions.append(ev.condition)
-            conditional_flag = True
         if ev.unknown_date:
             missing_flag = True
+            missing_causes.add("EVENT_UNKNOWN")
             continue
+        if condition_unresolved:
+            # STEP12 C1: the appointed date of an unverified conditioned
+            # event is display-only provenance, kept OUT of known_dates.
+            # It is a single calendar date only when the event date has a
+            # value at DAY precision; coarser precision (or no value)
+            # contributes nothing and the CONDITION_UNRESOLVED cause
+            # remains the visible signal.  Events excluded above (unknown
+            # recorded time / unknown date) contribute no provisional date.
+            appointed = ev.commencement_date
+            if (
+                appointed.value is not None
+                and appointed.precision is DatePrecision.DAY
+            ):
+                provisional_dates.append(appointed.value)
         kind = _legal_date_kind(ev.commencement_date)
         if kind == CommencementStatus.KNOWN_COMMENCED:
-            known_dates.append(ev.commencement_date)
+            if not condition_unresolved:
+                known_dates.append(ev.commencement_date)
         elif kind == CommencementStatus.NOT_APPLICABLE:
             npa_flag = True
         elif kind == CommencementStatus.CONFLICTING:
@@ -1338,9 +1167,16 @@ def commencement_of(
             conditional_flag = True
         else:
             missing_flag = True
+            missing_causes.add("EVENT_UNKNOWN")
 
     # 2. commencement-affecting operations
-    for op in order_operations([o for o in operations if o.target_id == target_id and o.operation_type in _COMMENCEMENT_TYPES]):
+    commencement_ops = [
+        o for o in operations
+        if o.target_id == target_id and o.operation_type in _COMMENCEMENT_TYPES
+    ]
+    for op in operation_partial_order(
+        commencement_ops, strategy=OrderingDateStrategy.NOMINAL
+    ).total(strategy=TotalizationStrategy.TIEBREAK):
         source_amendments.append(op.source_amendment_id)
         evidence_ids.extend(_op_evidence(op))
         if op.operation_type == AmendmentOperationType.DELAY_COMMENCEMENT:
@@ -1348,6 +1184,7 @@ def commencement_of(
         nd = op.new_effective_date
         if nd is None:
             missing_flag = True
+            missing_causes.add("OPERATION_UNKNOWN")
             continue
         kind = _legal_date_kind(nd)
         if kind == CommencementStatus.KNOWN_COMMENCED:
@@ -1360,25 +1197,34 @@ def commencement_of(
             npa_flag = True
         else:
             missing_flag = True
+            missing_causes.add("OPERATION_UNKNOWN")
 
     # 3. instrument / amendment fields
     inst = instrument
     if inst is None:
         inst = next((i for i in instruments if i.instrument_id == target_id), None)
     if inst is not None:
-        # pick a concrete commencement/effective date if known; prefer commencement_date
+        # Examine both fields: the first known field supplies the date (the same
+        # commencement_date-first preference), and an unknown in either field
+        # makes the determination incomplete.  NPA/CONFLICTING/CONDITIONAL keep
+        # their previous effect only until a known date is chosen.
+        known_picked = False
         for d in (inst.commencement_date, inst.effective_date):
             kind = _legal_date_kind(d)
             if kind == CommencementStatus.KNOWN_COMMENCED:
-                known_dates.append(d)
-                break
-            if kind == CommencementStatus.NOT_APPLICABLE:
-                npa_flag = True
-            elif kind == CommencementStatus.CONFLICTING:
-                conflicting_flag = True
-            elif kind == CommencementStatus.CONDITIONAL:
-                conditional_flag = True
-        # unknown instrument dates -> missing only if nothing else known
+                if not known_picked:
+                    known_dates.append(d)
+                    known_picked = True
+            elif kind == CommencementStatus.UNKNOWN_COMMENCEMENT:
+                missing_flag = True
+                missing_causes.add("INSTRUMENT_UNKNOWN")
+            elif not known_picked:
+                if kind == CommencementStatus.NOT_APPLICABLE:
+                    npa_flag = True
+                elif kind == CommencementStatus.CONFLICTING:
+                    conflicting_flag = True
+                elif kind == CommencementStatus.CONDITIONAL:
+                    conditional_flag = True
     am = amendment
     if am is None:
         am = next((a for a in amendments if a.amendment_id == target_id), None)
@@ -1397,6 +1243,7 @@ def commencement_of(
             npa_flag = True
         else:
             missing_flag = True
+            missing_causes.add("MISSING_AMENDMENT")
 
     # 4. retroactive effect operations targeting this target
     for op in operations:
@@ -1408,6 +1255,11 @@ def commencement_of(
     sources = tuple(sorted(set(source_amendments)))
     events = tuple(sorted(set(event_ids)))
     condition = conditions[0] if conditions else None
+    causes = tuple(sorted(missing_causes))
+    # STEP12 C1: several unresolved conditioned events contribute one
+    # display date — the earliest provisional, mirroring the known_dates
+    # rule below (earliest known date wins).  Order-independent.
+    provisional_date = min(provisional_dates) if provisional_dates else None
 
     # conflicting concrete dates among sources
     distinct_known = {d.value for d in known_dates if d.value is not None}
@@ -1423,6 +1275,8 @@ def commencement_of(
             delayed=delayed,
             retroactive=retroactive,
             reason="conflicting commencement information",
+            missing_causes=causes,
+            provisional_date=provisional_date,
         )
 
     if known_dates:
@@ -1430,6 +1284,28 @@ def commencement_of(
         known_dates.sort(key=lambda d: (d.value is None, d.value or date.max))
         chosen = known_dates[0]
         assert chosen.value is not None
+        if missing_flag:
+            # A known date beside an unknown source is not certainty: keep the
+            # date visible and say the determination is incomplete.
+            not_yet = as_of_legal is not None and chosen.value > as_of_legal
+            return CommencementResult(
+                target_id=target_id,
+                status=CommencementStatus.KNOWN_WITH_UNKNOWN_COMMENCEMENT,
+                commencement_date=chosen,
+                condition=condition,
+                event_ids=events,
+                evidence_ids=evidence,
+                source_amendment_ids=sources,
+                delayed=delayed,
+                retroactive=retroactive,
+                reason=(
+                    "commencement after as_of_legal; unknown commencement sources present"
+                    if not_yet
+                    else "known commencement date; unknown commencement sources present"
+                ),
+                missing_causes=causes,
+                provisional_date=provisional_date,
+            )
         if as_of_legal is not None and chosen.value > as_of_legal:
             status = CommencementStatus.NOT_YET_COMMENCED
         else:
@@ -1445,6 +1321,8 @@ def commencement_of(
             delayed=delayed,
             retroactive=retroactive,
             reason="known commencement date" if status == CommencementStatus.KNOWN_COMMENCED else "commencement after as_of_legal",
+            missing_causes=causes,
+            provisional_date=provisional_date,
         )
 
     if npa_flag:
@@ -1458,13 +1336,18 @@ def commencement_of(
             source_amendment_ids=sources,
             delayed=delayed,
             retroactive=retroactive,
+            missing_causes=causes,
+            provisional_date=provisional_date,
         )
 
-    if conditional_flag or condition is not None:
+    if conditional_flag:
+        # STEP12 C1: no known date is claimed for a conditional result.
+        # The appointed date of an unresolved conditioned event, when
+        # representable, lives only in provisional_date (plain date).
         return CommencementResult(
             target_id=target_id,
             status=CommencementStatus.CONDITIONAL,
-            commencement_date=_conditional_legal_date(condition),
+            commencement_date=None,
             condition=condition,
             event_ids=events,
             evidence_ids=evidence,
@@ -1472,6 +1355,8 @@ def commencement_of(
             delayed=delayed,
             retroactive=retroactive,
             reason="commencement conditional",
+            missing_causes=causes,
+            provisional_date=provisional_date,
         )
 
     if missing_flag:
@@ -1486,6 +1371,8 @@ def commencement_of(
             delayed=delayed,
             retroactive=retroactive,
             reason="commencement date unknown",
+            missing_causes=causes,
+            provisional_date=provisional_date,
         )
 
     return CommencementResult(
@@ -1499,15 +1386,13 @@ def commencement_of(
         delayed=delayed,
         retroactive=retroactive,
         reason="no commencement information found; missing commencement is not 'in force'",
+        missing_causes=causes,
+        provisional_date=provisional_date,
     )
 
 
 def _conflicting_legal_date(original_text: str | None = None) -> LegalDate:
     return LegalDate(value=None, precision=DatePrecision.UNKNOWN, knowledge=DateKnowledge.CONFLICTING, original_text=original_text)
-
-
-def _conditional_legal_date(condition: str | None = None) -> LegalDate:
-    return LegalDate(value=None, precision=DatePrecision.UNKNOWN, knowledge=DateKnowledge.CONDITIONAL, uncertainty=condition, original_text=condition)
 
 
 # ---------------------------------------------------------------------------
@@ -1697,6 +1582,8 @@ def replay_amendments(
     instruments: Sequence[LegalInstrument] = (),
     provisions: Sequence[LegalProvision] = (),
     commencements: Sequence[CommencementEvent] = (),
+    fulfillments: Sequence[ConditionFulfillment] = (),
+    storage: object | None = None,
     repeals: Sequence[RepealEvent] = (),
     transitional: Sequence[TransitionalProvision] = (),
     evidence: Sequence[EvidenceRecord] = (),
@@ -1714,7 +1601,13 @@ def replay_amendments(
     ``as_of_transaction`` filters base versions by system time.
     ``recorded_at``/``transaction_time`` set explicit system time stamped on
     reconstructed versions (default :data:`REPLAY_EPOCH`, never "now").
+    ``storage`` supplies commencement events instead of ``commencements``; both
+    at once is rejected, and the gate applies each operation's own cutoff.
     """
+
+    _require_commencements(commencements)
+    _require_commencement_sources(storage, commencements)
+    _require_condition_fulfillment_sources(storage, fulfillments)
 
     # ---- explicit system time -------------------------------------------
     if as_of_transaction is not None:
@@ -1894,7 +1787,8 @@ def replay_amendments(
     known_operation_ids = {op.operation_id for op in all_input_ops}
 
     # ---- commencement-derived state -------------------------------------
-    commem_events = list(commencements)
+    commem_events = list(commencement_events_for(storage)) if storage is not None else list(commencements)
+    condition_records = condition_fulfillments_for(storage) if storage is not None else tuple(fulfillments)
     commencement_results: list[CommencementResult] = []
 
     def record_commencement(target_id: str, amendment_id: str | None = None) -> CommencementResult:
@@ -1909,15 +1803,32 @@ def replay_amendments(
             amendments=amendments,
             instruments=instruments,
             as_of_legal=as_of_legal,
+            known_at=recorded_sys if _recorded_sys_explicit else None,
+            fulfillments=condition_records,
         )
         commencement_results.append(res)
         return res
 
     # ---- conflict detection (pre-pass on ordered effective ops) ---------
-    conflicts.extend(detect_conflicts(effective_ops))
+    _replay_known_at = recorded_sys if _recorded_sys_explicit else None
+    conflicts.extend(
+        detect_conflicts(
+            effective_ops,
+            strategy=OrderingDateStrategy.ADJUSTED,
+            commencements=commem_events,
+            known_at=_replay_known_at,
+            fulfillments=condition_records,
+        )
+    )
     conflicted_op_ids: set[str] = set()
+    decided_op_ids: set[str] = set()
+    possible_op_ids: set[str] = set()
     for c in conflicts:
         conflicted_op_ids.update(c.operation_ids)
+        if c.conflict_status is ConflictStatus.POSSIBLE_CONFLICT:
+            possible_op_ids.update(c.operation_ids)
+        else:
+            decided_op_ids.update(c.operation_ids)
 
     # ---- applications ----------------------------------------------------
     applications: list[OperationApplication] = []
@@ -1935,48 +1846,33 @@ def replay_amendments(
     _commencement_gate_cache: dict[tuple[str, str | None], tuple[CommencementStatus | None, LegalDate | None, datetime | None]] = {}
 
     def _gate_for(op: AmendmentOperation):
-        known_at = _operation_known_at(op, recorded_sys if _recorded_sys_explicit else None)
+        known_at = _operation_known_at(op, _replay_known_at)
         cache_key = (op.target_id, known_at.isoformat() if known_at is not None else None)
         if cache_key not in _commencement_gate_cache:
             _commencement_gate_cache[cache_key] = _commencement_gate(
-                op.target_id, effective_ops, commem_events, known_at=known_at
+                op.target_id, effective_ops, commem_events, known_at=known_at, fulfillments=condition_records
             )
         return _commencement_gate_cache[cache_key]
 
     def _adjusted_legal_date(op: AmendmentOperation) -> LegalDate:
-        op_eff = effective_order_date(op)
-        if op.operation_type == AmendmentOperationType.RETROACTIVE_EFFECT:
-            nd = op.new_effective_date
-            if nd is not None and is_known(nd):
-                return nd
-            return op_eff
-        if op.operation_type in _COMMENCEMENT_TYPES:
-            nd = op.new_effective_date
-            if nd is not None and is_known(nd):
-                return nd
-            return op_eff
-        if op.operation_type != AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
-            gate_status, gate_date, _gate_recorded = _gate_for(op)
-            if (
-                gate_status == CommencementStatus.KNOWN_COMMENCED
-                and gate_date is not None
-                and is_known(gate_date)
-                and is_known(op_eff)
-                and gate_date.value is not None
-                and op_eff.value is not None
-                and gate_date.value > op_eff.value
-            ):
-                return gate_date
-        return op_eff
+        return operation_ordering_date(
+            op,
+            strategy=OrderingDateStrategy.ADJUSTED,
+            operations=effective_ops,
+            commencements=commem_events,
+            known_at=_replay_known_at,
+            gate_cache=_commencement_gate_cache,
+            fulfillments=condition_records,
+        )
 
-    def _adjusted_sort_key(op: AmendmentOperation) -> tuple:
-        d = _adjusted_legal_date(op)
-        if is_known(d) and d.value is not None:
-            return (0, d.value.toordinal(), op.legal_order, op.source_amendment_id, op.operation_id, op.operation_type.value, op.target_id)
-        return (1, 0, op.legal_order, op.source_amendment_id, op.operation_id, op.operation_type.value, op.target_id)
-
-    # order deterministically by adjusted legal effect
-    ordered = sorted(effective_ops, key=_adjusted_sort_key)
+    ordered = operation_partial_order(
+        effective_ops,
+        strategy=OrderingDateStrategy.ADJUSTED,
+        commencements=commem_events,
+        known_at=_replay_known_at,
+        gate_cache=_commencement_gate_cache,
+        fulfillments=condition_records,
+    ).total(strategy=TotalizationStrategy.TIEBREAK)
     _commencement_recorded_targets: set[str] = set()
 
     def note_evidence(op: AmendmentOperation) -> tuple[tuple[str, ...], bool]:
@@ -2180,16 +2076,36 @@ def replay_amendments(
 
         # ---- conflict -> CONFLICT, not applied ---------------------------
         if op.operation_id in conflicted_op_ids:
-            st_conflict = ConflictStatus.CONFLICTING_SOURCES
-            applications.append(
-                base_app(
-                    ExecutionStatus.CONFLICT,
-                    ValidationStatus.NEEDS_OWNER_REVIEW,
-                    st_conflict,
-                    "operation conflicts with another operation at same target/slot; not applied",
+            if op.operation_id in possible_op_ids and op.operation_id not in decided_op_ids:
+                applications.append(
+                    base_app(
+                        ExecutionStatus.UNRESOLVED,
+                        ValidationStatus.NEEDS_OWNER_REVIEW,
+                        ConflictStatus.POSSIBLE_CONFLICT,
+                        "slot unknown or derived; operation held unresolved and not applied",
+                    )
                 )
-            )
-            _mark_target(states, target, known_instruments, instruments_repealed, None, UncertaintyStatus.CONFLICTING_SOURCES, op.operation_id, invalid=False, conflicted=True, known_provision_ids=known_provision_ids, conflicting=True)
+                _mark_target(
+                    states, target, known_instruments, instruments_repealed, None,
+                    UncertaintyStatus.UNRESOLVED_AMENDMENT, op.operation_id,
+                    invalid=False, conflicted=False,
+                    known_provision_ids=known_provision_ids,
+                )
+            else:
+                applications.append(
+                    base_app(
+                        ExecutionStatus.CONFLICT,
+                        ValidationStatus.NEEDS_OWNER_REVIEW,
+                        ConflictStatus.CONFLICTING_SOURCES,
+                        "operation conflicts with another operation at same target/slot; not applied",
+                    )
+                )
+                _mark_target(
+                    states, target, known_instruments, instruments_repealed, None,
+                    UncertaintyStatus.CONFLICTING_SOURCES, op.operation_id,
+                    invalid=False, conflicted=True,
+                    known_provision_ids=known_provision_ids, conflicting=True,
+                )
             continue
 
         # ---- insufficient evidence --------------------------------------
@@ -3013,7 +2929,7 @@ def replay_amendments(
 
     # commencement output deterministic
     commencement_sorted = tuple(
-        sorted({(c.target_id, c.status.value, c.commencement_date, c.condition, c.event_ids, c.evidence_ids, c.source_amendment_ids, c.delayed, c.retroactive, c.reason): c for c in commencement_results}.values(), key=lambda c: c.target_id)
+        sorted({(c.target_id, c.status.value, c.commencement_date, c.provisional_date, c.condition, c.event_ids, c.evidence_ids, c.source_amendment_ids, c.delayed, c.retroactive, c.reason, c.missing_causes): c for c in commencement_results}.values(), key=lambda c: c.target_id)
     )
 
     _application_status_by_id: dict[str, ExecutionStatus] = {}
@@ -3040,8 +2956,18 @@ def replay_amendments(
     for p in replayed_provisions:
         if _UNCERTAINTY_RANK.get(p.uncertainty, 0) > _UNCERTAINTY_RANK.get(agg, 0):
             agg = p.uncertainty
-    if conflicts_sorted and agg != UncertaintyStatus.CONFLICTING_SOURCES:
+    decided_conflicts = tuple(
+        c for c in conflicts_sorted
+        if c.conflict_status is not ConflictStatus.POSSIBLE_CONFLICT
+    )
+    possible_conflicts = tuple(
+        c for c in conflicts_sorted
+        if c.conflict_status is ConflictStatus.POSSIBLE_CONFLICT
+    )
+    if decided_conflicts and agg != UncertaintyStatus.CONFLICTING_SOURCES:
         agg = UncertaintyStatus.CONFLICTING_SOURCES
+    if possible_conflicts and agg == UncertaintyStatus.EXACT:
+        agg = UncertaintyStatus.UNRESOLVED_AMENDMENT
     if (unresolved_list or invalid_list) and agg == UncertaintyStatus.EXACT:
         agg = UncertaintyStatus.UNRESOLVED_AMENDMENT
 
