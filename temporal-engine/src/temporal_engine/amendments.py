@@ -2298,7 +2298,9 @@ def replay_amendments(
             ):
                 continue
             _overlay_recorded = max(_delay_recorded, _candidate.transaction.recorded_at)
-            if as_of_t is not None and _overlay_recorded > as_of_t:
+            # STEP13 fifth visibility check: the overlay stamp takes the
+            # same unified ceiling as the other four checks, not as_of_t.
+            if ceiling is not None and _overlay_recorded > ceiling:
                 continue
             _delay_evidence = _op_evidence(_delay_op)
             _pred_overlay = replace(

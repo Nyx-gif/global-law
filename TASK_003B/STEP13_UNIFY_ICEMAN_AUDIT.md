@@ -74,3 +74,7 @@ NEED: لا شيء من المالك؛ قرار مدير/خبير على الال
 2. **[INFO/NON-BLOCKING]** `operations_after_ceiling` يُحسب على كل العمليات المُمرَّرة (صادق مع الوثيقة) لكنه معروض على نتيجة per-target؛ قد يُفهم كعدد خاص بالهدف.
 
 لا توجد مشكلة حاجبة (FAIL) في النطاق المدقّق. الدليل الأخضر: 50 اختباراً مستهدفاً + 648 اختباراً كامل الحزمة، golden hash ثابت، وعدم لمس temporal.py/query.py/commencement.py/storage.py.
+
+## Addendum (lead, 2026-12-13) — INFO-1 discharged
+
+INFO-1 above (four visibility checks still on as_of_t) is discharged by the follow-up commit on this branch: all four checks plus the DELAY overlay check now compare against the unified `ceiling` (expert 4th review, PR #3), with `operations_after_ceiling` in CommencementResult restricted to the target's own operations. Suite at that point: 651. This document otherwise remains the governing audit for the unification delta; the earlier STEP13_ICEMAN_AUDIT.md is a historical snapshot (see its addendum).

@@ -59,3 +59,7 @@ NEED: لا شيء من المالك؛ قرار الخبير/المدير على 
 - [INFO/NON-BLOCKING] احتياط `query.py:252-259` صحيح للمسار الحي الوحيد (line-99 بلا سياق operations) والتعليق يصرّح به، لكن شرطه (`count==0`) أوسع من سببَه ("لا سياق operations"). إن أُضيف مستقبلاً مسار يمرّر selection مبنية على operations إلى `_from_selection`، قد يُعيد الاحتياط كتابة count==0 الحقيقي بعدّ مجموعة محرك مختلفة. التوصية المستقبلية (غير مطلوبة الآن): تقييد الاحتياط بعلامة/مصدر صريح أو بتوثيق العقد على `_from_selection`.
 
 لا عيوب blocking، لا تغيير حكم، لا كذب صامت مُثبت في الدلتا الحالية. الحزمة 642 خضراء، golden ثابت، A12 خضر.
+
+## Addendum (lead, 2026-12-13) — historical snapshot
+
+This audit describes the tree at its writing time (642 tests, amendments.py then untouched by the STEP13 delta). It is superseded as a description of the current tree by STEP13_UNIFY_ICEMAN_AUDIT.md plus the visibility-unification commit that followed it: amendments.py has since changed (unified ceiling), the suite is 651, and the four visibility checks plus the DELAY overlay check now compare against `ceiling`. Where this document and the current code disagree, the code and the later audit govern; this file remains as the dated record of the (b)+display delta review.
