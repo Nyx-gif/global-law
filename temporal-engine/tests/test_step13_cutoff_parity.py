@@ -470,5 +470,181 @@ class Step13Increment1CeilingDisplay(unittest.TestCase):
         self.assertEqual(after.operations_after_ceiling, 1)
 
 
+class Step13UnifiedReplayCeiling(unittest.TestCase):
+    """STEP13 expert ruling, second half: ONE ceiling inside a replay call.
+
+    The between-doors option (b) above stands (replay stepwise vs selector
+    at T, ceiling shown not imposed across doors).  Inside a single replay
+    call, however, STEP13 report section 3.2 sites 3-4 showed the same
+    record taking two answers: the gate cut per operation while
+    ``commencement_of`` ignored the cutoff (site 3), and with only
+    ``as_of_transaction`` given the pre-pass and ``commencement_of`` were
+    open while the gate used per-operation recorded time (site 4).  One
+    ceiling per replay call now binds the pre-pass, the gate, ordering and
+    ``commencement_of`` alike.  Sites 1-2 are separate decisions, untouched.
+    """
+
+    def test_a_as_of_transaction_ceiling_unifies_gate_and_commencement_of(self) -> None:
+        """Only ``as_of_transaction=T2`` (site 4): a bad event recorded T3
+        is invisible to every surface of this replay.  Before unification
+        the gate (per-op T1) applied the text op while ``commencement_of``
+        (open, known_at=None) degraded the same target with EVENT_UNKNOWN."""
+        operations = [_text(recorded_at=T1)]
+        events = [_known_event(recorded_at=T1), _bad_event(recorded_at=T3)]
+        result = replay_amendments(
+            base_versions=[base()], operations=operations, provisions=prov(),
+            as_of_transaction=T2, commencements=events,
+        )
+        self.assertEqual(_replay_text_status(result), "APPLIED")
+        self.assertEqual(_replay_comm(result), ("KNOWN_COMMENCED", "2020-01-15", ()))
+        self.assertEqual(_co(operations, events, known_at=T2), ("KNOWN_COMMENCED", "2020-01-15", ()))
+        entry = {c.target_id: c for c in result.commencement}["p1"]
+        self.assertEqual(entry.known_at_ceiling, T2)
+        self.assertEqual(entry.operations_after_ceiling, 0)
+
+    def test_a_explicit_ceiling_caps_the_per_operation_gate(self) -> None:
+        """Explicit ``recorded_at=T2`` caps a late operation's gate
+        (site 5 direction): the text op and the bad event are both
+        recorded T3, after the ceiling.  Before unification the gate used
+        the operation's own T3, saw the bad event and withheld (UNRESOLVED)
+        while ``commencement_of`` at T2 did not know it — replay knowing
+        more than its own ceiling.  Now every surface agrees at T2."""
+        operations = [_text(recorded_at=T3)]
+        events = [_known_event(recorded_at=T1), _bad_event(recorded_at=T3)]
+        result = replay_amendments(
+            base_versions=[base()], operations=operations, provisions=prov(),
+            recorded_at=T2, commencements=events,
+        )
+        self.assertEqual(_replay_text_status(result), "APPLIED")
+        self.assertEqual(_replay_comm(result), ("KNOWN_COMMENCED", "2020-01-15", ()))
+        entry = {c.target_id: c for c in result.commencement}["p1"]
+        self.assertEqual(entry.known_at_ceiling, T2)
+        self.assertEqual(entry.operations_after_ceiling, 1)
+
+    def test_a_prepass_ordering_is_capped_by_the_same_ceiling(self) -> None:
+        """Pre-pass: chained ops A (2021) -> B (2022), both recorded T3,
+        and a known commencement event recorded T3 dated 2022-01-01.
+        Uncapped, A's ordering date moves to the gate date 2022 and the
+        undecided slot conflicts (SLOT_UNKNOWN); capped at T2 the event
+        is not known yet, A keeps its nominal date and nothing conflicts."""
+        from temporal_engine.amendments import (
+            OrderingDateStrategy,
+            detect_conflicts,
+            operation_ordering_date,
+        )
+
+        a_op = op("A", date(2021, 1, 1), SYN + " v1", old_text="original", recorded_at=T3)
+        b_op = op("B", date(2022, 1, 1), SYN + " v2", old_text=SYN + " v1", recorded_at=T3)
+        ev2022 = event("e2022", LegalDate.known(date(2022, 1, 1)), recorded_at=T3)
+        ops = [a_op, b_op]
+        self.assertEqual(
+            operation_ordering_date(
+                a_op, strategy=OrderingDateStrategy.ADJUSTED,
+                operations=ops, commencements=[ev2022], known_at=None,
+            ).value,
+            date(2022, 1, 1),
+        )
+        self.assertEqual(
+            operation_ordering_date(
+                a_op, strategy=OrderingDateStrategy.ADJUSTED,
+                operations=ops, commencements=[ev2022], known_at=T2,
+            ).value,
+            date(2021, 1, 1),
+        )
+        self.assertEqual(
+            [(c.kind, c.operation_ids) for c in detect_conflicts(ops, commencements=[ev2022])],
+            [("SLOT_UNKNOWN", ("A", "B"))],
+        )
+        self.assertEqual(detect_conflicts(ops, commencements=[ev2022], known_at=T2), ())
+        result = replay_amendments(
+            base_versions=[base()], operations=ops, provisions=prov(),
+            as_of_transaction=T2, commencements=[ev2022],
+        )
+        self.assertEqual(result.conflicts, ())
+
+    def test_b_late_commencement_operation_excluded_from_commencement_of_like_gate(self) -> None:
+        """Site 3: a DELAY operation recorded T3, judged at known_at=T2, is
+        excluded from ``commencement_of`` exactly as the gate skips it
+        (commencement.py:223-225) — no known date from it and no false
+        missing cause.  Measured before: gate (None, None) while
+        ``commencement_of`` returned KNOWN_COMMENCED from the late op."""
+        late_delay = _delay(T3)
+        self.assertEqual(_gate([late_delay], [], known_at=T2), (None, None))
+        late = commencement_of("p1", operations=[late_delay], known_at=T2)
+        self.assertEqual(late.status.value, "MISSING_COMMENCEMENT")
+        self.assertEqual(late.missing_causes, ())
+        self.assertFalse(late.delayed)
+        self.assertEqual(late.known_at_ceiling, T2)
+        self.assertEqual(late.operations_after_ceiling, 1)
+        # An unknown-date late DELAY must not become a false OPERATION_UNKNOWN.
+        late_unknown = commencement_of("p1", operations=[_delay(T3, new_date=None)], known_at=T2)
+        self.assertEqual(late_unknown.status.value, "MISSING_COMMENCEMENT")
+        self.assertEqual(late_unknown.missing_causes, ())
+        # Controls: the same operation recorded at/before T2, or judged
+        # with no ceiling at all, is known exactly as before.
+        early = commencement_of("p1", operations=[_delay(T1)], known_at=T2)
+        self.assertEqual(early.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(early.commencement_date.value, date(2022, 1, 1))
+        self.assertTrue(early.delayed)
+        open_ended = commencement_of("p1", operations=[late_delay], known_at=None)
+        self.assertEqual(open_ended.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(open_ended.commencement_date.value, date(2022, 1, 1))
+
+    def test_c_no_ceiling_or_distant_recorded_at_keeps_per_operation_behaviour(self) -> None:
+        """Measured preservation: with no ceiling at all, and with an
+        explicit ``recorded_at=REC`` lying beyond every operation, the
+        per-operation gate cutoff is unchanged (``min(per-op, REC)`` is
+        the per-op value), so the old verdicts stand: a text op recorded
+        T3 sees the bad event recorded T2 and is withheld, while a text
+        op recorded T1 is judged before the event existed and applies."""
+        bad = _bad_event(recorded_at=T2)
+        late_text = [_text(recorded_at=T3)]
+        early_text = [_text(recorded_at=T1)]
+
+        def run(operations, **kwargs):
+            return _replay_text_status(replay_amendments(
+                base_versions=[base()], operations=operations, provisions=prov(),
+                commencements=[bad], **kwargs,
+            ))
+
+        self.assertEqual(run(late_text), "UNRESOLVED")
+        self.assertEqual(run(early_text), "APPLIED")
+        self.assertEqual(run(late_text, recorded_at=REC), "UNRESOLVED")
+        self.assertEqual(run(early_text, recorded_at=REC), "APPLIED")
+
+    def test_d_commencement_result_shows_ceiling_and_late_operation_count(self) -> None:
+        """``CommencementResult`` carries the ceiling it was judged at and
+        how many of the operations passed in were recorded after it:
+        present with a ceiling, absent (None/0) without one, strict ``>``
+        at the boundary — on the analytic door and through replay."""
+        mixed = [
+            _text(recorded_at=T1, oid="a"),
+            _text(recorded_at=T3, oid="b"),
+            _text(recorded_at=None, oid="c"),
+            _text(recorded_at=T2, oid="d"),
+        ]
+        with_ceiling = commencement_of("p1", operations=mixed, known_at=T2)
+        self.assertEqual(with_ceiling.known_at_ceiling, T2)
+        # Only "b" (T3 > T2); "d" is exactly at the ceiling, "c" is undated.
+        self.assertEqual(with_ceiling.operations_after_ceiling, 1)
+        without_ceiling = commencement_of("p1", operations=mixed, known_at=None)
+        self.assertIsNone(without_ceiling.known_at_ceiling)
+        self.assertEqual(without_ceiling.operations_after_ceiling, 0)
+        known = commencement_of("p1", commencements=[_known_event()], known_at=T2)
+        self.assertEqual(known.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(known.known_at_ceiling, T2)
+        self.assertEqual(known.operations_after_ceiling, 0)
+        # Through replay the entry carries the replay call's single ceiling
+        # (recorded_at=T2) and counts the late DELAY operation passed in.
+        result = replay_amendments(
+            base_versions=[base()], operations=[_text(recorded_at=T1), _delay(T3)],
+            provisions=prov(), recorded_at=T2, commencements=[_known_event(recorded_at=T1)],
+        )
+        entry = {c.target_id: c for c in result.commencement}["p1"]
+        self.assertEqual(entry.known_at_ceiling, T2)
+        self.assertEqual(entry.operations_after_ceiling, 1)
+        self.assertFalse(entry.delayed)
+
+
 if __name__ == "__main__":
     unittest.main()

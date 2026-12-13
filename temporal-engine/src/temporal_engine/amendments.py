@@ -273,6 +273,13 @@ class CommencementResult:
     # None when no such event exists or none is representable.
     provisional_date: date | None = None
 
+    # STEP13 ceiling visibility: the ``known_at`` cutoff this analysis was
+    # called with, and how many of the operations passed in were recorded
+    # after it (0 when there is no ceiling).  Display only; the verdict
+    # above already reflects the cut.
+    known_at_ceiling: datetime | None = None
+    operations_after_ceiling: int = 0
+
     @property
     def missing(self) -> bool:
         return self.status in {
@@ -494,6 +501,13 @@ def operation_ordering_date(
         return nominal
     cache = gate_cache if gate_cache is not None else {}
     op_known_at = _operation_known_at(op, known_at)
+    # STEP13 unified ceiling: ``known_at`` caps the per-operation cutoff
+    # (``min`` when both are present), it is not only a fallback.  This is
+    # the same effective key ``replay_amendments._gate_for`` computes, so
+    # the shared gate cache never holds two different verdicts for one
+    # (target, effective known_at) pair.
+    if op_known_at is not None and known_at is not None:
+        op_known_at = min(op_known_at, known_at)
     cache_key = (op.target_id, op_known_at.isoformat() if op_known_at is not None else None)
     if cache_key not in cache:
         cache[cache_key] = _commencement_gate(op.target_id, operations, commencements, known_at=op_known_at, fulfillments=fulfillments)
@@ -1091,6 +1105,21 @@ def commencement_of(
     returned here.
     """
 
+    # STEP13 ceiling visibility, computed once at the top and carried by
+    # every result below: the caller's ``known_at`` and how many of the
+    # operations passed in were recorded after it (0 without a ceiling).
+    _known_at_ceiling = known_at
+    _operations_after_ceiling = (
+        sum(
+            1
+            for _op in operations
+            if getattr(_op, "recorded_at", None) is not None
+            and ensure_utc(_op.recorded_at) > known_at
+        )
+        if known_at is not None
+        else 0
+    )
+
     evidence_ids: list[str] = []
     source_amendments: list[str] = []
     event_ids: list[str] = []
@@ -1177,6 +1206,14 @@ def commencement_of(
     for op in operation_partial_order(
         commencement_ops, strategy=OrderingDateStrategy.NOMINAL
     ).total(strategy=TotalizationStrategy.TIEBREAK):
+        # STEP13 site 3: mirror of the gate's operation cut
+        # (commencement.py:223-225, with the same ``_operation_known_at``
+        # the gate path uses).  An operation known only after ``known_at``
+        # is not yet known to this analysis: it contributes no known date
+        # and no missing cause, exactly as the gate skips it.
+        _op_known_at = _operation_known_at(op, known_at)
+        if known_at is not None and _op_known_at is not None and _op_known_at > known_at:
+            continue
         source_amendments.append(op.source_amendment_id)
         evidence_ids.extend(_op_evidence(op))
         if op.operation_type == AmendmentOperationType.DELAY_COMMENCEMENT:
@@ -1277,6 +1314,8 @@ def commencement_of(
             reason="conflicting commencement information",
             missing_causes=causes,
             provisional_date=provisional_date,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
     if known_dates:
@@ -1305,6 +1344,8 @@ def commencement_of(
                 ),
                 missing_causes=causes,
                 provisional_date=provisional_date,
+                known_at_ceiling=_known_at_ceiling,
+                operations_after_ceiling=_operations_after_ceiling,
             )
         if as_of_legal is not None and chosen.value > as_of_legal:
             status = CommencementStatus.NOT_YET_COMMENCED
@@ -1323,6 +1364,8 @@ def commencement_of(
             reason="known commencement date" if status == CommencementStatus.KNOWN_COMMENCED else "commencement after as_of_legal",
             missing_causes=causes,
             provisional_date=provisional_date,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
     if npa_flag:
@@ -1338,6 +1381,8 @@ def commencement_of(
             retroactive=retroactive,
             missing_causes=causes,
             provisional_date=provisional_date,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
     if conditional_flag:
@@ -1357,6 +1402,8 @@ def commencement_of(
             reason="commencement conditional",
             missing_causes=causes,
             provisional_date=provisional_date,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
     if missing_flag:
@@ -1373,6 +1420,8 @@ def commencement_of(
             reason="commencement date unknown",
             missing_causes=causes,
             provisional_date=provisional_date,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
     return CommencementResult(
@@ -1388,6 +1437,8 @@ def commencement_of(
         reason="no commencement information found; missing commencement is not 'in force'",
         missing_causes=causes,
         provisional_date=provisional_date,
+        known_at_ceiling=_known_at_ceiling,
+        operations_after_ceiling=_operations_after_ceiling,
     )
 
 
@@ -1623,6 +1674,20 @@ def replay_amendments(
     else:
         recorded_sys = REPLAY_EPOCH
 
+    # STEP13 unified ceiling: one cutoff for the whole replay call — the
+    # smallest present value among ``as_of_transaction`` (``as_of_t``) and
+    # an explicit ``recorded_at``/``transaction_time`` (``recorded_sys``
+    # only when explicit), else ``None`` (open).  The pre-pass, the
+    # application gate, ordering and ``commencement_of`` all take this
+    # same ceiling (STEP13 report section 3.2 sites 3-4); ``recorded_sys``
+    # itself keeps its external meaning as the stamp for reconstructed
+    # versions.
+    _ceiling_candidates = [
+        t for t in (as_of_t, recorded_sys if _recorded_sys_explicit else None)
+        if t is not None
+    ]
+    ceiling = min(_ceiling_candidates) if _ceiling_candidates else None
+
     # ---- base versions ---------------------------------------------------
     base_provision_versions: list[ProvisionVersion] = []
     base_instrument_versions: list[InstrumentVersion] = []
@@ -1803,20 +1868,19 @@ def replay_amendments(
             amendments=amendments,
             instruments=instruments,
             as_of_legal=as_of_legal,
-            known_at=recorded_sys if _recorded_sys_explicit else None,
+            known_at=ceiling,
             fulfillments=condition_records,
         )
         commencement_results.append(res)
         return res
 
     # ---- conflict detection (pre-pass on ordered effective ops) ---------
-    _replay_known_at = recorded_sys if _recorded_sys_explicit else None
     conflicts.extend(
         detect_conflicts(
             effective_ops,
             strategy=OrderingDateStrategy.ADJUSTED,
             commencements=commem_events,
-            known_at=_replay_known_at,
+            known_at=ceiling,
             fulfillments=condition_records,
         )
     )
@@ -1846,7 +1910,16 @@ def replay_amendments(
     _commencement_gate_cache: dict[tuple[str, str | None], tuple[CommencementStatus | None, LegalDate | None, datetime | None]] = {}
 
     def _gate_for(op: AmendmentOperation):
-        known_at = _operation_known_at(op, _replay_known_at)
+        # STEP13: the per-operation cutoff capped by this call's single
+        # ceiling.  An operation without ``recorded_at`` falls back to the
+        # ceiling itself; the cache key is the effective (capped) value,
+        # the same key ``operation_ordering_date`` computes.
+        _op_known_at = _operation_known_at(op, ceiling)
+        known_at = (
+            min(_op_known_at, ceiling)
+            if _op_known_at is not None and ceiling is not None
+            else _op_known_at
+        )
         cache_key = (op.target_id, known_at.isoformat() if known_at is not None else None)
         if cache_key not in _commencement_gate_cache:
             _commencement_gate_cache[cache_key] = _commencement_gate(
@@ -1860,7 +1933,7 @@ def replay_amendments(
             strategy=OrderingDateStrategy.ADJUSTED,
             operations=effective_ops,
             commencements=commem_events,
-            known_at=_replay_known_at,
+            known_at=ceiling,
             gate_cache=_commencement_gate_cache,
             fulfillments=condition_records,
         )
@@ -1869,7 +1942,7 @@ def replay_amendments(
         effective_ops,
         strategy=OrderingDateStrategy.ADJUSTED,
         commencements=commem_events,
-        known_at=_replay_known_at,
+        known_at=ceiling,
         gate_cache=_commencement_gate_cache,
         fulfillments=condition_records,
     ).total(strategy=TotalizationStrategy.TIEBREAK)
