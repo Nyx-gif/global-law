@@ -42,7 +42,7 @@ class QueryResult:
     reason: str
     candidates: tuple[ProvisionVersion, ...] = ()
     unknown_candidates: tuple[ProvisionVersion, ...] = ()
-    repealed: bool = False
+    repealed: bool = False; known_at_ceiling: datetime | None = None; operations_after_ceiling: int = 0
 
     @property
     def has_provenance(self) -> bool:
@@ -237,6 +237,17 @@ class TemporalQueryEngine:
                 reason = UncertaintyStatus.UNRESOLVED_AMENDMENT.value
                 if _gate_conflict is not ConflictStatus.NONE:
                     conflict_status = _gate_conflict
+        # STEP13 increment 1 (display only): inherit the selector ceiling
+        # from the selection. The line-99 provision_at exemption carries no
+        # operations context, so that path's count is always 0; fall back to
+        # this engine's own operations so QueryResult reports a true count.
+        _known_at_ceiling = getattr(selection, "known_at_ceiling", None)
+        _operations_after_ceiling = getattr(selection, "operations_after_ceiling", 0)
+        if _known_at_ceiling is not None and not _operations_after_ceiling:
+            _operations_after_ceiling = sum(
+                1 for _op in self.operations
+                if _op.recorded_at is not None and _op.recorded_at > _known_at_ceiling
+            )
         return QueryResult(
             provision_id=provision_id,
             legal_date=selection.legal_date,
@@ -253,6 +264,8 @@ class TemporalQueryEngine:
             candidates=tuple(v for v in selection.candidates if isinstance(v, ProvisionVersion)),
             unknown_candidates=tuple(v for v in selection.unknown_candidates if isinstance(v, ProvisionVersion)),
             repealed=bool(version.repealed) if version else False,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
 

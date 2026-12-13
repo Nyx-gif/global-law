@@ -622,6 +622,13 @@ class VersionSelection:
     evidence_ids: tuple[str, ...] = ()
     source_id: str | None = None
     reason: str = ""
+    # STEP13 (expert option (b), increment 1): display only, never a verdict
+    # input. The selector's gate cutoff for this call is the normalized
+    # transaction_time actually used (``t``), or None when open; the count
+    # is how many supplied operations were recorded strictly after it, so a
+    # replay/selector cutoff difference is visible in the output itself.
+    known_at_ceiling: datetime | None = None
+    operations_after_ceiling: int = 0
 
     @property
     def is_exact(self) -> bool:
@@ -1096,6 +1103,18 @@ def version_at(
             "axis=SYSTEM_TRANSACTION_TIME requires explicit transaction_time"
         )
 
+    # STEP13 increment 1: computed once, shared by every return below.
+    _known_at_ceiling = t
+    _operations_after_ceiling = (
+        sum(
+            1
+            for _op in operations
+            if _op.recorded_at is not None and ensure_utc(_op.recorded_at) > t
+        )
+        if t is not None
+        else 0
+    )
+
     # Resolve explicit legal time.
     legal_unknown = False
     as_of: date | None = None
@@ -1132,6 +1151,8 @@ def version_at(
             evidence_ids=evidence_ids,
             source_id=None,
             reason="legal date is unknown; cannot decide which version is in force",
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
     unknown_candidates: list[ProvisionVersion | InstrumentVersion] = []
@@ -1187,6 +1208,8 @@ def version_at(
             evidence_ids=evidence_ids,
             source_id=None,
             reason=reason,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
         )
 
     if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
@@ -1366,6 +1389,8 @@ def version_at(
         evidence_ids=tuple(sorted({e for v in candidates_out for e in v.evidence_ids})),
         source_id=winner.source_id if winner is not None else None,
         reason="ok" if uncertainty == UncertaintyStatus.EXACT else uncertainty.value,
+        known_at_ceiling=_known_at_ceiling,
+        operations_after_ceiling=_operations_after_ceiling,
     )
 
 

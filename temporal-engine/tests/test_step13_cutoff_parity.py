@@ -1,0 +1,474 @@
+"""STEP13 expert option (b): permanent cutoff-parity gate (synthetic only).
+
+Expert ruling (PR #3): the two questions are deliberately different.
+Replay reconstructs stepwise, judging each operation at that operation's
+own ``recorded_at``; the selector evaluates one query at its
+``transaction_time``.  There is no cap of the replay cutoff by the query
+cutoff (a retroactive law published late would be deleted by such a cap).
+What is pinned forever instead:
+
+* T1/T2 -- at *equal* input (same records, same cutoff on both doors) the
+  gate verdict, the engine verdict and ``commencement_of`` agree.
+* T3 -- the boundary is inclusive in memory and in storage (SQL ``<=``).
+* T4 -- the two documented flip directions are fixtures of intentional
+  design (b), not bugs: replay knowing more than the selector, and the
+  selector knowing more than replay, each pinned so it cannot appear or
+  disappear silently.
+* Increment 1 -- the selector *shows* the ceiling it used
+  (``known_at_ceiling`` / ``operations_after_ceiling``) in its outputs.
+* Increment 3 -- single-dimension pairs flip the verdict, proving the
+  difference comes from the input dimension, not from the code.
+
+The four class-(ii) sites of STEP13 report section 3.2 are separate
+decisions and are not touched here; the one of them that intersects
+these scenarios (selector-only legacy downgrade for an operation with
+``recorded_at=None``) is pinned explicitly where it appears.
+"""
+from __future__ import annotations
+
+import unittest
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+
+from temporal_engine.amendments import commencement_of, replay_amendments
+from temporal_engine.commencement import commencement_gate
+from temporal_engine.domain import (
+    AmendmentOperationType,
+    ConditionFulfillment,
+    LegalDate,
+    UncertaintyStatus,
+)
+from temporal_engine.query import TemporalQueryEngine
+from temporal_engine.storage import SQLiteStorage, commencement_events_for
+from temporal_engine.temporal import commencement_uncertainty, provision_at
+
+from step08_scenarios import CONFLICTING, REC, SYN, T1, T2, T3, UNKNOWN, base, event, op, prov
+from test_step10_wiring import _seed_chain
+
+UTC = timezone.utc
+T15 = datetime(2024, 1, 15, tzinfo=UTC)
+T4 = datetime(2024, 4, 1, tzinfo=UTC)
+K = T2
+LEGAL = date(2021, 6, 1)
+KNOWN_DATE = date(2020, 1, 15)
+
+
+def _text(recorded_at=K, oid="text"):
+    return op(oid, date(2021, 1, 1), SYN + " v1", old_text="original", recorded_at=recorded_at)
+
+
+def _delay(recorded_at, *, new_date=date(2022, 1, 1)):
+    kwargs = (
+        dict(new_effective_ld=UNKNOWN) if new_date is None
+        else dict(new_effective_date=new_date)
+    )
+    return op(
+        "delay", date(2021, 6, 1), None,
+        otype=AmendmentOperationType.DELAY_COMMENCEMENT,
+        recorded_at=recorded_at, **kwargs,
+    )
+
+
+def _known_event(eid="e_known", *, recorded_at=T1, target_id="p1"):
+    return event(eid, LegalDate.known(KNOWN_DATE), recorded_at=recorded_at, target_id=target_id)
+
+
+def _bad_event(eid="e_bad", *, recorded_at=T1):
+    """An event that fails the gate whenever it is known at the cutoff."""
+    return event(eid, LegalDate.known(KNOWN_DATE), recorded_at=recorded_at, unknown=True)
+
+
+def _cond_event(*, recorded_at=T1):
+    return event(
+        "e_cond", LegalDate.known(KNOWN_DATE),
+        recorded_at=recorded_at, condition="ratification",
+    )
+
+
+def _fulfillment(recorded_at):
+    return ConditionFulfillment(
+        fulfillment_id="f1", condition_event_id="e_cond",
+        fulfilled_at=LegalDate.known(date(2020, 3, 1)), evidence_id="ev",
+        source_amendment_id="amd", recorded_at=recorded_at,
+    )
+
+
+def _gate(operations, events, fulfillments=(), known_at=K):
+    status, known, _recorded = commencement_gate(
+        "p1", operations, events, known_at=known_at, fulfillments=fulfillments
+    )
+    return (status.value if status else None, known.value.isoformat() if known and known.value else None)
+
+
+def _co(operations, events, fulfillments=(), known_at=K):
+    result = commencement_of(
+        "p1", commencements=events, operations=operations,
+        known_at=known_at, fulfillments=fulfillments,
+    )
+    return (
+        result.status.value,
+        result.commencement_date.value.isoformat() if result.commencement_date and result.commencement_date.value else None,
+        result.missing_causes,
+    )
+
+
+def _engine(operations, events=(), fulfillments=(), txn=K, storage=None):
+    if storage is not None:
+        engine = TemporalQueryEngine(versions=[base()], operations=operations, storage=storage)
+    else:
+        engine = TemporalQueryEngine(
+            versions=[base()], operations=operations,
+            commencements=events, fulfillments=fulfillments,
+        )
+    return engine.retrieve_provision_as_of("p1", LEGAL, txn)
+
+
+def _replay(operations, events=(), fulfillments=(), recorded_at=K):
+    return replay_amendments(
+        base_versions=[base()], operations=operations, provisions=prov(),
+        recorded_at=recorded_at, commencements=events, fulfillments=fulfillments,
+    )
+
+
+def _replay_text_status(result):
+    return {a.operation_id: a.status.value for a in result.applications}["text"]
+
+
+def _replay_comm(result):
+    entry = {c.target_id: c for c in result.commencement}.get("p1")
+    if entry is None:
+        return None
+    return (
+        entry.status.value,
+        entry.commencement_date.value.isoformat() if entry.commencement_date and entry.commencement_date.value else None,
+        entry.missing_causes,
+    )
+
+
+# (name, operations, events, fulfillments, gate, engine, commencement_of, replay text)
+# Every row is judged at the SAME explicit cutoff K=T2 on every door: the
+# text operation is recorded at K (or, where noted, has recorded_at=None so
+# replay's explicit recorded_at=K fallback supplies the same K).
+_T1_MATRIX = [
+    (
+        "known_event", [_text()], [_known_event()], (),
+        ("KNOWN_COMMENCED", "2020-01-15"), UncertaintyStatus.EXACT,
+        ("KNOWN_COMMENCED", "2020-01-15", ()), "APPLIED",
+    ),
+    (
+        "undated_event_none_recorded", [_text()], [_known_event(recorded_at=None)], (),
+        ("UNKNOWN_COMMENCEMENT", None), UncertaintyStatus.UNRESOLVED_AMENDMENT,
+        ("MISSING_COMMENCEMENT", None, ("EVENT_UNKNOWN",)), "UNRESOLVED",
+    ),
+    (
+        "unknown_date_event", [_text()], [_bad_event()], (),
+        ("UNKNOWN_COMMENCEMENT", None), UncertaintyStatus.UNRESOLVED_AMENDMENT,
+        ("MISSING_COMMENCEMENT", None, ("EVENT_UNKNOWN",)), "UNRESOLVED",
+    ),
+    (
+        "conditional_unverified", [_text()], [_cond_event()], (),
+        ("CONDITIONAL", None), UncertaintyStatus.UNRESOLVED_AMENDMENT,
+        ("CONDITIONAL", None, ("CONDITION_UNRESOLVED",)), "UNRESOLVED",
+    ),
+    (
+        "conditional_verified_at_or_before_cutoff", [_text()], [_cond_event()], [_fulfillment(T1)],
+        ("KNOWN_COMMENCED", "2020-01-15"), UncertaintyStatus.EXACT,
+        ("KNOWN_COMMENCED", "2020-01-15", ()), "APPLIED",
+    ),
+    (
+        "conditional_fulfillment_recorded_after_cutoff", [_text()], [_cond_event()], [_fulfillment(T3)],
+        ("CONDITIONAL", None), UncertaintyStatus.UNRESOLVED_AMENDMENT,
+        ("CONDITIONAL", None, ("CONDITION_UNRESOLVED",)), "UNRESOLVED",
+    ),
+    (
+        "conditional_fulfillment_none_recorded", [_text()], [_cond_event()], [_fulfillment(None)],
+        ("CONDITIONAL", None), UncertaintyStatus.UNRESOLVED_AMENDMENT,
+        ("CONDITIONAL", None, ("CONDITION_UNRESOLVED",)), "UNRESOLVED",
+    ),
+    (
+        "bad_event_recorded_after_cutoff_is_excluded", [_text()], [_bad_event(recorded_at=T3)], (),
+        (None, None), UncertaintyStatus.EXACT,
+        ("MISSING_COMMENCEMENT", None, ()), "APPLIED",
+    ),
+    (
+        "conflicting_event", [_text()],
+        [event("e_conf", CONFLICTING, recorded_at=T1)], (),
+        ("CONFLICTING", None), UncertaintyStatus.UNRESOLVED_AMENDMENT,
+        ("CONFLICTING", None, ()), "UNRESOLVED",
+    ),
+    (
+        "delay_operation_known_date", [_text(), _delay(K)], [], (),
+        ("KNOWN_COMMENCED", "2022-01-01"), UncertaintyStatus.EXACT,
+        ("KNOWN_COMMENCED", "2022-01-01", ()), "APPLIED",
+    ),
+    (
+        "delay_operation_unknown_date", [_text(), _delay(K, new_date=None)], [], (),
+        ("UNKNOWN_COMMENCEMENT", None), UncertaintyStatus.UNRESOLVED_AMENDMENT,
+        ("MISSING_COMMENCEMENT", None, ("OPERATION_UNKNOWN",)), "UNRESOLVED",
+    ),
+    (
+        "other_target_bad_event_ignored", [_text()],
+        [event("e_p2", LegalDate.known(KNOWN_DATE), recorded_at=T1, unknown=True, target_id="p2")], (),
+        (None, None), UncertaintyStatus.EXACT,
+        ("MISSING_COMMENCEMENT", None, ()), "APPLIED",
+    ),
+]
+
+
+class Step13T1ParityAtEqualInput(unittest.TestCase):
+    """T1: equal (events, operations, verified_ids) at equal K => equal verdicts."""
+
+    def test_t1_matrix_gate_engine_and_commencement_of_agree_at_equal_k(self) -> None:
+        for name, operations, events, fulfillments, gate, engine, co, replay_text in _T1_MATRIX:
+            with self.subTest(scenario=name):
+                self.assertEqual(_gate(operations, events, fulfillments), gate)
+                mapped = commencement_uncertainty(
+                    "p1", operations, events, known_at=K, fulfillments=fulfillments
+                )
+                mapped_uncertainty = mapped[0] if mapped else UncertaintyStatus.EXACT
+                self.assertEqual(mapped_uncertainty, engine)
+                result = _engine(operations, events, fulfillments)
+                self.assertEqual(result.uncertainty, engine)
+                self.assertEqual(_co(operations, events, fulfillments), co)
+                replay = _replay(operations, events, fulfillments)
+                self.assertEqual(_replay_text_status(replay), replay_text)
+                # Clean on one door iff clean on every door, at equal K.
+                self.assertEqual(result.uncertainty == UncertaintyStatus.EXACT, replay_text == "APPLIED")
+                self.assertEqual(result.uncertainty == UncertaintyStatus.EXACT, gate[0] in (None, "KNOWN_COMMENCED"))
+                replay_entry = _replay_comm(replay)
+                if replay_entry is not None:
+                    self.assertEqual(replay_entry, co)
+                if co[0] == "KNOWN_COMMENCED":
+                    self.assertEqual(replay_entry, co)
+
+    def test_t1_none_recorded_text_op_legacy_downgrade_is_separate_from_cutoff(self) -> None:
+        """STEP13 section 3.2 site 2, pinned apart from T1: the selector-only
+        legacy downgrade (operation with recorded_at=None may precede the
+        version) refuses EXACT in the engine while the gate, commencement_of
+        and replay are clean at the same K.  A separate decision; untouched."""
+        operations = [_text(recorded_at=None)]
+        events = [_known_event()]
+        self.assertEqual(_gate(operations, events), ("KNOWN_COMMENCED", "2020-01-15"))
+        self.assertEqual(_co(operations, events), ("KNOWN_COMMENCED", "2020-01-15", ()))
+        self.assertEqual(_replay_text_status(_replay(operations, events)), "APPLIED")
+        self.assertEqual(
+            _engine(operations, events).uncertainty,
+            UncertaintyStatus.PARTIALLY_RECONSTRUCTED,
+        )
+
+
+class Step13T2AllOpsRecordedAtK(unittest.TestCase):
+    """T2: every operation recorded_at=K vs selector transaction_time=K."""
+
+    def test_t2_gate_traces_match_when_all_operations_recorded_at_k(self) -> None:
+        rows = [
+            ("known", [_text()], [_known_event()], (), ("KNOWN_COMMENCED", "2020-01-15", ())),
+            ("unknown_date", [_text()], [_bad_event()], (), ("UNKNOWN_COMMENCEMENT", None, ("EVENT_UNKNOWN",))),
+            ("conditional_verified", [_text()], [_cond_event()], [_fulfillment(T1)], ("KNOWN_COMMENCED", "2020-01-15", ())),
+            ("conditional_unverified", [_text()], [_cond_event()], (), ("CONDITIONAL", None, ("CONDITION_UNRESOLVED",))),
+            ("delay_known", [_text(), _delay(K)], [], (), ("KNOWN_COMMENCED", "2022-01-01", ())),
+            ("delay_unknown", [_text(), _delay(K, new_date=None)], [], (), ("UNKNOWN_COMMENCEMENT", None, ("OPERATION_UNKNOWN",))),
+        ]
+        for name, operations, events, fulfillments, trace in rows:
+            with self.subTest(scenario=name):
+                self.assertTrue(all(o.recorded_at == K for o in operations))
+                gate_status, gate_date = _gate(operations, events, fulfillments)
+                co_status, co_date, causes = _co(operations, events, fulfillments)
+                self.assertEqual((gate_status, gate_date, causes), trace)
+                engine = _engine(operations, events, fulfillments, txn=K)
+                replay = _replay(operations, events, fulfillments, recorded_at=K)
+                self.assertEqual(
+                    engine.uncertainty == UncertaintyStatus.EXACT,
+                    _replay_text_status(replay) == "APPLIED",
+                )
+                self.assertEqual(
+                    engine.uncertainty == UncertaintyStatus.EXACT,
+                    gate_status in (None, "KNOWN_COMMENCED"),
+                )
+                replay_entry = _replay_comm(replay)
+                if replay_entry is not None:
+                    self.assertEqual(replay_entry, (co_status, co_date, causes))
+                if co_status == "KNOWN_COMMENCED":
+                    self.assertEqual(replay_entry, (co_status, co_date, causes))
+
+
+class Step13T3InclusiveBoundary(unittest.TestCase):
+    """T3: recorded_at == K is included; K + 1 microsecond is excluded."""
+
+    def test_t3_boundary_in_memory_gate_engine_and_commencement_of(self) -> None:
+        at_k = _bad_event(recorded_at=K)
+        after_k = replace(at_k, recorded_at=K + timedelta(microseconds=1))
+        operations = [_text(recorded_at=T1)]
+        self.assertEqual(_gate(operations, [at_k]), ("UNKNOWN_COMMENCEMENT", None))
+        self.assertEqual(_engine(operations, [at_k]).uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(_co(operations, [at_k]), ("MISSING_COMMENCEMENT", None, ("EVENT_UNKNOWN",)))
+        self.assertEqual(_gate(operations, [after_k]), (None, None))
+        self.assertEqual(_engine(operations, [after_k]).uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(_co(operations, [after_k]), ("MISSING_COMMENCEMENT", None, ()))
+
+    def _storage_with_bad_event(self, recorded_at):
+        storage = SQLiteStorage(":memory:")
+        self.addCleanup(storage.close)
+        _seed_chain(storage.connection)
+        operation = _text(recorded_at=T1)
+        storage.append_provision_version(base())
+        storage.append_amendment_operation(operation)
+        storage.append_commencement_event(_bad_event(recorded_at=recorded_at))
+        return storage, operation
+
+    def test_t3_boundary_in_storage_sql_cutoff_is_inclusive(self) -> None:
+        at_k, operation = self._storage_with_bad_event(K)
+        self.assertEqual([e.event_id for e in commencement_events_for(at_k, "p1", K)], ["e_bad"])
+        self.assertEqual(_engine([operation], storage=at_k).uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+
+        after_k_storage, operation2 = self._storage_with_bad_event(K + timedelta(microseconds=1))
+        self.assertEqual(commencement_events_for(after_k_storage, "p1", K), ())
+        self.assertEqual([e.event_id for e in commencement_events_for(after_k_storage, "p1")], ["e_bad"])
+        self.assertEqual(_engine([operation2], storage=after_k_storage).uncertainty, UncertaintyStatus.EXACT)
+
+
+class Step13T4TwoQuestionsByDesign(unittest.TestCase):
+    """T4 fixtures for expert option (b): the difference is INTENTIONAL.
+
+    Replay answers "what does stepwise reconstruction know when this
+    operation was recorded?"; the selector answers "what was known at the
+    query instant T?".  Neither answer is a bug, and neither door is
+    capped by the other's cutoff.  These fixtures pin both directions so
+    the difference can never silently appear or disappear.
+    """
+
+    def test_t4a_replay_knows_more_than_selector_by_design(self) -> None:
+        """Event recorded T2, operation recorded T3, query at T1.5: the
+        selector does not know the event yet (EXACT); replay judges the
+        operation at T3, knows the event, and withholds application."""
+        bad = _bad_event(recorded_at=T2)
+        operation = _text(recorded_at=T3)
+        selected = _engine([operation], [bad], txn=T15)
+        self.assertEqual(selected.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(selected.known_at_ceiling, T15)
+        self.assertEqual(selected.operations_after_ceiling, 1)
+        replay = _replay([operation], [bad], recorded_at=REC)
+        self.assertEqual(_replay_text_status(replay), "UNRESOLVED")
+
+    def test_t4b_selector_knows_more_than_replay_by_design(self) -> None:
+        """Event recorded T2, operation recorded T1, query at T4: the
+        selector knows the bad event at T4 (withholds EXACT); replay
+        judges the operation at T1, before the event existed, and applies."""
+        bad = _bad_event(recorded_at=T2)
+        operation = _text(recorded_at=T1)
+        selected = _engine([operation], [bad], txn=T4)
+        self.assertEqual(selected.uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(selected.known_at_ceiling, T4)
+        self.assertEqual(selected.operations_after_ceiling, 0)
+        replay = _replay([operation], [bad], recorded_at=REC)
+        self.assertEqual(_replay_text_status(replay), "APPLIED")
+
+
+class Step13Increment3SingleDimensionPairs(unittest.TestCase):
+    """Increment 3: same records, one dimension moved, verdict flips.
+
+    Each pair is built with ``replace`` on a single ``recorded_at`` so the
+    flip is provably caused by that input dimension, not by the code.
+    """
+
+    def test_pair_event_recorded_at_before_vs_after_cutoff_flips(self) -> None:
+        """Direction: a bad event recorded before K blocks; recorded after
+        K it is not known yet and the engine stays EXACT."""
+        operations = [_text(recorded_at=T1)]
+        before = _bad_event(recorded_at=T1)
+        after = replace(before, recorded_at=T3)
+        self.assertEqual(_engine(operations, [before]).uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(_engine(operations, [after]).uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(_gate(operations, [before]), ("UNKNOWN_COMMENCEMENT", None))
+        self.assertEqual(_gate(operations, [after]), (None, None))
+
+    def test_pair_fulfillment_recorded_between_cutoffs_flips(self) -> None:
+        """Direction: a fulfillment recorded at/before K verifies the
+        conditioned event (EXACT); recorded after K the condition is
+        still unresolved at K (UNRESOLVED_AMENDMENT)."""
+        operations = [_text(recorded_at=T1)]
+        events = [_cond_event(recorded_at=T1)]
+        verified = _fulfillment(T1)
+        late = replace(verified, recorded_at=T3)
+        self.assertEqual(_engine(operations, events, [verified]).uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(_engine(operations, events, [late]).uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(_gate(operations, events, [verified]), ("KNOWN_COMMENCED", "2020-01-15"))
+        self.assertEqual(_gate(operations, events, [late]), ("CONDITIONAL", None))
+
+    def test_pair_operation_recorded_at_before_vs_after_cutoff_flips(self) -> None:
+        """Direction: an unknown-date DELAY recorded before K gates the
+        query (UNRESOLVED_AMENDMENT); recorded after K it is not known
+        yet and the query stays EXACT."""
+        text_op = _text(recorded_at=T1)
+        before = _delay(T1, new_date=None)
+        after = replace(before, recorded_at=T3)
+        self.assertEqual(_engine([text_op, before]).uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(_engine([text_op, after]).uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(_gate([text_op, before], []), ("UNKNOWN_COMMENCEMENT", None))
+        self.assertEqual(_gate([text_op, after], []), (None, None))
+
+
+class Step13Increment1CeilingDisplay(unittest.TestCase):
+    """Increment 1: the selector shows its ceiling and the late-op count."""
+
+    def setUp(self) -> None:
+        self.ops_mixed = [
+            _text(recorded_at=T1, oid="a"),
+            _text(recorded_at=T3, oid="b"),
+            _text(recorded_at=None, oid="c"),
+            _text(recorded_at=K, oid="d"),
+        ]
+
+    def test_version_at_ceiling_present_counts_only_strictly_after(self) -> None:
+        selection = provision_at([base()], "p1", LEGAL, K, operations=self.ops_mixed)
+        self.assertEqual(selection.known_at_ceiling, K)
+        # Only oid "b" (T3 > K); "d" is exactly at K, "c" has no recorded_at.
+        self.assertEqual(selection.operations_after_ceiling, 1)
+
+    def test_version_at_no_ceiling_is_none_and_zero(self) -> None:
+        selection = provision_at([base()], "p1", LEGAL, None, operations=self.ops_mixed)
+        self.assertIsNone(selection.known_at_ceiling)
+        self.assertEqual(selection.operations_after_ceiling, 0)
+
+    def test_version_at_all_operations_before_ceiling_counts_zero(self) -> None:
+        selection = provision_at([base()], "p1", LEGAL, K, operations=[_text(recorded_at=T1)])
+        self.assertEqual(selection.known_at_ceiling, K)
+        self.assertEqual(selection.operations_after_ceiling, 0)
+
+    def test_version_at_ceiling_on_every_return_branch(self) -> None:
+        unknown_legal = provision_at([base()], "p1", None, K, operations=self.ops_mixed)
+        self.assertEqual(unknown_legal.known_at_ceiling, K)
+        self.assertEqual(unknown_legal.operations_after_ceiling, 1)
+        no_match = provision_at([], "p1", LEGAL, K, operations=self.ops_mixed)
+        self.assertEqual(no_match.known_at_ceiling, K)
+        self.assertEqual(no_match.operations_after_ceiling, 1)
+
+    def test_query_result_ceiling_and_count(self) -> None:
+        late = _engine([_text(recorded_at=T3)])
+        self.assertEqual(late.known_at_ceiling, K)
+        self.assertEqual(late.operations_after_ceiling, 1)
+        self.assertEqual(late.uncertainty, UncertaintyStatus.EXACT)
+
+        early = _engine([_text(recorded_at=T1)])
+        self.assertEqual(early.known_at_ceiling, K)
+        self.assertEqual(early.operations_after_ceiling, 0)
+        self.assertEqual(early.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_query_result_no_ceiling_is_none_and_zero(self) -> None:
+        result = _engine([_text(recorded_at=T3)], txn=None)
+        self.assertIsNone(result.known_at_ceiling)
+        self.assertEqual(result.operations_after_ceiling, 0)
+
+    def test_ceiling_fields_are_display_only_not_verdict_inputs(self) -> None:
+        """Same query, same verdict, different counts: the fields report
+        the cutoff situation; they never change the judgment."""
+        before = provision_at([base()], "p1", LEGAL, K, operations=[_text(recorded_at=T1)])
+        after = provision_at([base()], "p1", LEGAL, K, operations=[_text(recorded_at=T3)])
+        self.assertEqual(before.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(after.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(before.operations_after_ceiling, 0)
+        self.assertEqual(after.operations_after_ceiling, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
