@@ -17,6 +17,12 @@ detection, temporal querying (`query.py`), evidence/provenance tracking
 (`ingestion.py` + `security.py`), and a persistence abstraction
 (`storage.py`).
 
+Within one `replay_amendments` call, an explicit `recorded_at`/`transaction_time`
+also enters the unified known-at ceiling (`min` with `as_of_transaction` when
+both are present), in addition to stamping reconstructed versions; every
+known-at question in the call -- base-version visibility included -- is judged
+at that same ceiling (`None` = no ceiling).
+
 ## Authorization — default deny
 
 There is no implicit access. Every `ApiService` operation requires **both**

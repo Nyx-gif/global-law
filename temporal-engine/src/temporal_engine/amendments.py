@@ -13,8 +13,13 @@ Guarantees
   first (fixed point, cycle-safe); operations are then applied in a total
   order ``(known effective date, effective date, legal_order,
   source_amendment_id, operation_id, operation_type, target_id)``.  System
-  time for reconstructed versions is *explicit* (``recorded_at``; default
-  :data:`REPLAY_EPOCH`); nothing calls ``utc_now()``.
+  time is *explicit* (``recorded_at``; default :data:`REPLAY_EPOCH`); an
+  explicit ``recorded_at``/``transaction_time`` is not a stamp only -- it
+  also enters the call's unified known-at ceiling (``min`` with
+  ``as_of_transaction`` when both are present), and every known-at
+  question in the call -- base-version visibility included -- is judged
+  at that ceiling (``None`` = no ceiling).  Reconstructed versions are
+  stamped at the explicit system time; nothing calls ``utc_now()``.
 * **Invalid targets are reported, never silently dropped.**  Operations whose
   ``target_id`` names no known provision/instrument, or that lack required
   payload, get ``ExecutionStatus.INVALID`` + ``ValidationStatus.INVALID``.
@@ -1708,11 +1713,17 @@ def replay_amendments(
     See module docstring for guarantees.  ``as_of_legal`` restricts applied
     operations to those effective on/before that date (later ones are
     ``PENDING``); unknown-dated operations are ``NOT_APPLIED_UNKNOWN_DATE``.
-    ``as_of_transaction`` filters base versions by system time.
-    ``recorded_at``/``transaction_time`` set explicit system time stamped on
-    reconstructed versions (default :data:`REPLAY_EPOCH`, never "now").
-    ``storage`` supplies commencement events instead of ``commencements``; both
-    at once is rejected, and the gate applies each operation's own cutoff.
+    One unified known-at ceiling binds the whole call: the smallest
+    present value among ``as_of_transaction`` and an explicit
+    ``recorded_at``/``transaction_time`` (``None`` = no ceiling).  Base
+    versions are filtered by that ceiling -- not by ``as_of_transaction``
+    alone -- and the gate, ordering, ``commencement_of`` and every other
+    visibility check in the call take the same ceiling.  The gate still
+    applies each operation's own cutoff, capped by the ceiling.
+    ``recorded_at``/``transaction_time`` also set the explicit system time
+    stamped on reconstructed versions (default :data:`REPLAY_EPOCH`,
+    never "now").  ``storage`` supplies commencement events instead of
+    ``commencements``; both at once is rejected.
     """
 
     _require_commencements(commencements)
@@ -1736,11 +1747,12 @@ def replay_amendments(
     # STEP13 unified ceiling: one cutoff for the whole replay call — the
     # smallest present value among ``as_of_transaction`` (``as_of_t``) and
     # an explicit ``recorded_at``/``transaction_time`` (``recorded_sys``
-    # only when explicit), else ``None`` (open).  The pre-pass, the
-    # application gate, ordering and ``commencement_of`` all take this
-    # same ceiling (STEP13 report section 3.2 sites 3-4); ``recorded_sys``
-    # itself keeps its external meaning as the stamp for reconstructed
-    # versions.
+    # only when explicit), else ``None`` (open).  The base-version filter,
+    # the pre-pass, the application gate, ordering and
+    # ``commencement_of`` all take this same ceiling (STEP13 report
+    # section 3.2 sites 3-4 plus PR #3 review item 2: base visibility is
+    # part of the ceiling, not an exception); ``recorded_sys`` itself
+    # keeps its external meaning as the stamp for reconstructed versions.
     _ceiling_candidates = [
         t for t in (as_of_t, recorded_sys if _recorded_sys_explicit else None)
         if t is not None
@@ -1756,10 +1768,11 @@ def replay_amendments(
         elif isinstance(v, InstrumentVersion):
             base_instrument_versions.append(v)
 
-    # system-time filtering of base versions
-    if as_of_t is not None:
-        base_provision_versions = [v for v in base_provision_versions if v.transaction.known_at(as_of_t)]
-        base_instrument_versions = [v for v in base_instrument_versions if v.transaction.known_at(as_of_t)]
+    # system-time filtering of base versions, on the unified ceiling:
+    # with no ceiling (``None``) there is no cut, exactly as before.
+    if ceiling is not None:
+        base_provision_versions = [v for v in base_provision_versions if v.transaction.known_at(ceiling)]
+        base_instrument_versions = [v for v in base_instrument_versions if v.transaction.known_at(ceiling)]
 
     known_instruments: set[str] = set()
     for inst in instruments:

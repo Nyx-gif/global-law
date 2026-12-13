@@ -737,50 +737,61 @@ class Step13VisibilityChecksUnifiedCeiling(unittest.TestCase):
     def test_delay_overlay_visibility_uses_ceiling_not_as_of_transaction(self) -> None:
         """Fifth check: the DELAY overlay's stamp takes the same ceiling.
 
-        The candidate version is the retroactive op's version.  That op
-        carries no ``recorded_at``, so its version stamp is clamped up to
-        the preceding base version's recorded time, 2024-02-15 -- after
-        the explicit ceiling T2 (2024-02-01) and before
-        ``as_of_transaction=T3`` (2024-03-01).  The DELAY op itself is
-        recorded T1, so it passes the delay-op ceiling cut; only the
-        overlay stamp ``max(delay, candidate)`` falls between the two
-        cutoffs.  Compared against ``as_of_transaction`` alone (the old
-        code) the overlay was accepted past the smaller ceiling; now it
-        takes the unified ceiling and no overlay is materialised.
+        Re-fixtured under the PR #3 item-2 ruling (base versions are
+        filtered by the unified ceiling, not by ``as_of_transaction``
+        alone): the original construction clamped an undated retro
+        candidate up to a base recorded 2024-02-15 -- after the ceiling
+        T2 (2024-02-01) -- but that base is no longer visible at T2, and
+        mechanically no visible candidate can carry a stamp past the
+        ceiling any more: an explicit operation is stamped at its own
+        ``recorded_at`` (already checked against the ceiling in the
+        main loop) and an undated one is clamped to its predecessor,
+        inductively at/under the ceiling.  The closest honest
+        construction therefore puts the between-cutoffs stamp on the
+        DELAY operation itself -- the other component of the overlay
+        stamp ``max(delay, candidate)`` -- over a candidate built on
+        the visible (2019) base at T1.  The overlay stamp would be
+        2024-02-15, after the explicit ceiling T2 and before
+        ``as_of_transaction=T3`` (2024-03-01); no overlay is
+        materialised in the capped call (the DELAY is cut in the same
+        overlay loop, upstream of the stamp comparison).
         Control: with the explicit ``recorded_at`` raised to T3 the
         ceiling is ``as_of_transaction`` itself and the same overlay is
-        materialised.
+        materialised, stamped 2024-02-15.
         """
         between = datetime(2024, 2, 15, tzinfo=UTC)
-        late_base = replace(
-            base(), transaction=TransactionInterval(recorded_at=between)
-        )
         retro = op(
             "retro", date(2023, 1, 1), SYN + " retro",
             otype=AmendmentOperationType.RETROACTIVE_EFFECT,
             new_effective_date=date(2020, 6, 1), old_text="original",
-            recorded_at=None,
+            recorded_at=T1,
         )
-        operations = [retro, _delay(T1)]
+        operations = [retro, _delay(between)]
 
         capped = replay_amendments(
-            base_versions=[late_base], operations=operations, provisions=prov(),
+            base_versions=[base()], operations=operations, provisions=prov(),
             as_of_transaction=T3, recorded_at=T2,
         )
         capped_ids = {v.version_id for v in capped.versions}
         self.assertIn("p1@retro", capped_ids)
         candidate = next(v for v in capped.versions if v.version_id == "p1@retro")
-        self.assertEqual(candidate.transaction.recorded_at, between)
+        self.assertEqual(candidate.transaction.recorded_at, T1)
+        self.assertEqual(
+            {a.operation_id: a.status.value for a in capped.applications}["delay"],
+            "PENDING",
+        )
         self.assertNotIn("p1@delay", capped_ids)
         self.assertNotIn("p1@delay-predecessor", capped_ids)
 
         control = replay_amendments(
-            base_versions=[late_base], operations=operations, provisions=prov(),
+            base_versions=[base()], operations=operations, provisions=prov(),
             as_of_transaction=T3, recorded_at=T3,
         )
         control_ids = {v.version_id for v in control.versions}
         self.assertIn("p1@delay", control_ids)
         self.assertIn("p1@delay-predecessor", control_ids)
+        overlay = next(v for v in control.versions if v.version_id == "p1@delay")
+        self.assertEqual(overlay.transaction.recorded_at, between)
 
     def test_operations_after_ceiling_counts_only_this_targets_operations(self) -> None:
         """Two operations recorded after the ceiling, one per target:
@@ -947,6 +958,63 @@ class Step13ReviewItems3And4(unittest.TestCase):
         self.assertEqual(result.status.value, "KNOWN_COMMENCED")
         self.assertEqual(result.commencement_events_after_ceiling, 0)
         self.assertEqual(result.condition_fulfillments_after_ceiling, 0)
+
+
+class Step13BaseVersionsFilteredByCeiling(unittest.TestCase):
+    """PR #3 review item 2, expert ruling option 1 (filter on the ceiling).
+
+    Every known-at question inside one ``replay_amendments`` call takes
+    the call's unified ceiling -- including base-version visibility, which
+    is part of it, not an exception to it.  A base version recorded after
+    the ceiling is not known in this snapshot, exactly as a late operation
+    stays PENDING; the result is as if the base were unknown past the
+    ceiling.
+    """
+
+    def test_reviewer_example_base_after_ceiling_hidden_control_visible(self) -> None:
+        """Reviewer example, literally: a base version recorded
+        2024-01-15 with ``recorded_at=2024-01-01`` (T1) and
+        ``as_of_transaction=2024-02-01`` (T2) must not appear and must not
+        ground the result -- the ceiling is ``min(T1, T2) = T1``.  On the
+        old ``as_of_transaction``-only filter the base was known at T2 and
+        this test is red.  Control: without the smaller explicit
+        ``recorded_at`` the ceiling is ``as_of_transaction`` alone (T2)
+        and the same base is visible."""
+        late_base = replace(
+            base(),
+            transaction=TransactionInterval(
+                recorded_at=datetime(2024, 1, 15, tzinfo=UTC)
+            ),
+        )
+        capped = replay_amendments(
+            base_versions=[late_base], operations=[], provisions=prov(),
+            as_of_transaction=T2, recorded_at=T1,
+        )
+        self.assertNotIn("base-p1", {v.version_id for v in capped.versions})
+        provision = capped.provision("p1")
+        self.assertIsNotNone(provision)
+        self.assertNotEqual(provision.base_version_id, "base-p1")
+        self.assertEqual(provision.original_text, "")
+        self.assertEqual(
+            provision.uncertainty, UncertaintyStatus.MISSING_BASELINE_TEXT
+        )
+        # Without a provision registry the hidden base leaves no trace.
+        bare = replay_amendments(
+            base_versions=[late_base], operations=[],
+            as_of_transaction=T2, recorded_at=T1,
+        )
+        self.assertEqual(bare.versions, ())
+
+        control = replay_amendments(
+            base_versions=[late_base], operations=[], provisions=prov(),
+            as_of_transaction=T2,
+        )
+        self.assertIn("base-p1", {v.version_id for v in control.versions})
+        control_provision = control.provision("p1")
+        self.assertIsNotNone(control_provision)
+        self.assertEqual(control_provision.base_version_id, "base-p1")
+        self.assertEqual(control_provision.original_text, late_base.original_text)
+        self.assertEqual(control_provision.uncertainty, UncertaintyStatus.EXACT)
 
 
 if __name__ == "__main__":

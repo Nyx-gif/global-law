@@ -28,7 +28,7 @@ CANONICAL = "commencement_of"
 ALLOWED: tuple[tuple[str, int, str, str], ...] = (
     (
         "amendments.py",
-        1921,
+        1934,
         "commencement_of",
         "replay wiring: the only production call site; the gate does not cover new callers",
     ),
