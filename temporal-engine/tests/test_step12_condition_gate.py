@@ -31,7 +31,11 @@ from temporal_engine.domain import (
     UncertaintyStatus,
 )
 from temporal_engine.query import TemporalQueryEngine
-from temporal_engine.storage import SQLiteStorage, commencement_events_for
+from temporal_engine.storage import (
+    DanglingEvidenceError,
+    SQLiteStorage,
+    commencement_events_for,
+)
 from temporal_engine.temporal import version_at
 
 from step08_scenarios import CONFLICTING, REC, SYN, T1, T2, T3, base, event, op, prov
@@ -781,7 +785,7 @@ class ConditionFulfillmentAppendOnly(unittest.TestCase):
         ).fetchone()[0]
         self.assertEqual(row_count, 2)
 
-    def test_fulfillment_with_missing_evidence_row_raises_integrity_error(self) -> None:
+    def test_fulfillment_with_missing_evidence_row_raises_dangling_evidence_error(self) -> None:
         # evidence_id must name an existing evidence row (the classified
         # document + page/article reference); a dangling id is rejected
         # by the evidence FK instead of resolving on free text.
@@ -789,8 +793,12 @@ class ConditionFulfillmentAppendOnly(unittest.TestCase):
         storage, _version, _operation_obj = _seeded_storage([ev])
         self.addCleanup(storage.close)
         dangling = _fulfillment("f_dangling", evidence_id="ev_missing", recorded_at=T1)
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(DanglingEvidenceError) as cm:
             storage.append_condition_fulfillment(dangling)
+        self.assertNotIsInstance(cm.exception, sqlite3.IntegrityError)
+        message = str(cm.exception)
+        self.assertIn(dangling.fulfillment_id, message)
+        self.assertIn(dangling.evidence_id, message)
         self.assertEqual(storage.list_condition_fulfillments(), ())
 
         valid = _fulfillment("f_valid", evidence_id="ev", recorded_at=T1)
@@ -831,8 +839,11 @@ class ConditionFulfillmentAppendOnly(unittest.TestCase):
 
         storage, _version, _operation_obj = _seeded_storage([ev])
         self.addCleanup(storage.close)
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(DanglingEvidenceError) as cm:
             storage.append_condition_fulfillment(dangling)
+        message = str(cm.exception)
+        self.assertIn(dangling.fulfillment_id, message)
+        self.assertIn(dangling.evidence_id, message)
         self.assertEqual(storage.list_condition_fulfillments(), ())
 
 

@@ -54,6 +54,18 @@ class CommencementEventList:
     undated: tuple[CommencementEvent, ...]
 
 
+class DanglingEvidenceError(Exception):
+    """A condition fulfillment referenced evidence (or its condition event)
+    that storage does not hold.
+
+    Raised only by ``append_condition_fulfillment`` when SQLite rejects the
+    insert on a foreign key: a semantic rejection naming the fulfillment and
+    evidence ids, not a raw ``sqlite3.IntegrityError`` collapse.  Other
+    integrity failures (e.g. a duplicate ``fulfillment_id``) still propagate
+    as ``sqlite3.IntegrityError``.
+    """
+
+
 class Storage(Protocol):
     def append_provision_version(self, version: ProvisionVersion) -> None: ...
     def list_provision_versions(self, provision_id: str | None = None) -> tuple[ProvisionVersion, ...]: ...
@@ -676,23 +688,32 @@ class SQLiteStorage:
                 "condition fulfillment requires fulfillment_id, "
                 "condition_event_id and evidence_id"
             )
-        with self.connection:
-            self.connection.execute(
-                """
-                INSERT INTO condition_fulfillments(
-                    fulfillment_id, condition_event_id, fulfilled_at_json,
-                    evidence_id, source_amendment_id, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    fulfillment.fulfillment_id,
-                    fulfillment.condition_event_id,
-                    _legal_date_json(fulfillment.fulfilled_at),
-                    fulfillment.evidence_id,
-                    fulfillment.source_amendment_id,
-                    _iso_dt(fulfillment.recorded_at),
-                ),
-            )
+        try:
+            with self.connection:
+                self.connection.execute(
+                    """
+                    INSERT INTO condition_fulfillments(
+                        fulfillment_id, condition_event_id, fulfilled_at_json,
+                        evidence_id, source_amendment_id, recorded_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        fulfillment.fulfillment_id,
+                        fulfillment.condition_event_id,
+                        _legal_date_json(fulfillment.fulfilled_at),
+                        fulfillment.evidence_id,
+                        fulfillment.source_amendment_id,
+                        _iso_dt(fulfillment.recorded_at),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            if "FOREIGN KEY" not in str(exc):
+                raise
+            raise DanglingEvidenceError(
+                f"condition fulfillment {fulfillment.fulfillment_id!r} rejected: "
+                f"evidence_id={fulfillment.evidence_id!r} "
+                f"condition_event_id={fulfillment.condition_event_id!r}: {exc}"
+            ) from exc
 
     def list_condition_fulfillments(
         self, known_at: datetime | None = None
