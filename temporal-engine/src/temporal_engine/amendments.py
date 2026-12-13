@@ -274,9 +274,9 @@ class CommencementResult:
     provisional_date: date | None = None
 
     # STEP13 ceiling visibility: the ``known_at`` cutoff this analysis was
-    # called with, and how many of the operations passed in were recorded
-    # after it (0 when there is no ceiling).  Display only; the verdict
-    # above already reflects the cut.
+    # called with, and how many of this target's operations passed in were
+    # recorded after it (0 when there is no ceiling).  Display only; the
+    # verdict above already reflects the cut.
     known_at_ceiling: datetime | None = None
     operations_after_ceiling: int = 0
 
@@ -1107,13 +1107,13 @@ def commencement_of(
 
     # STEP13 ceiling visibility, computed once at the top and carried by
     # every result below: the caller's ``known_at`` and how many of the
-    # operations passed in were recorded after it (0 without a ceiling).
+    # this target's operations passed in were recorded after it (0 without a ceiling).
     _known_at_ceiling = known_at
     _operations_after_ceiling = (
         sum(
             1
             for _op in operations
-            if getattr(_op, "recorded_at", None) is not None
+            if getattr(_op, "target_id", None) == target_id and getattr(_op, "recorded_at", None) is not None
             and ensure_utc(_op.recorded_at) > known_at
         )
         if known_at is not None
@@ -1833,11 +1833,11 @@ def replay_amendments(
     corrections_by_target: dict[str, list[str]] = {}
     for c in correction_resolution.corrections:
         _corr_op = original_ops_by_id.get(c.correction_operation_id)
-        if _corr_op is not None and as_of_t is not None:
+        if _corr_op is not None and ceiling is not None:
             _corr_known_at = _operation_known_at(
                 _corr_op, recorded_sys if _recorded_sys_explicit else None
             )
-            if _corr_known_at is None or _corr_known_at > as_of_t:
+            if _corr_known_at is None or _corr_known_at > ceiling:
                 continue
         corrections_by_target.setdefault(c.corrects_operation_id, []).append(c.correction_operation_id)
     for k in corrections_by_target:
@@ -2024,7 +2024,7 @@ def replay_amendments(
             continue
 
         # ---- not yet recorded at as_of_transaction -> PENDING
-        if as_of_t is not None and (op_known_at is None or op_known_at > as_of_t):
+        if ceiling is not None and (op_known_at is None or op_known_at > ceiling):
             applications.append(
                 base_app(
                     ExecutionStatus.PENDING,
@@ -2231,7 +2231,7 @@ def replay_amendments(
         _delay_nd = _delay_op.new_effective_date
         assert _delay_nd is not None and _delay_nd.value is not None
         _delay_known_at = _operation_known_at(_delay_op, recorded_sys if _recorded_sys_explicit else None)
-        if as_of_t is not None and (_delay_known_at is None or _delay_known_at > as_of_t):
+        if ceiling is not None and (_delay_known_at is None or _delay_known_at > ceiling):
             continue
         _delay_recorded = _delay_known_at if _delay_known_at is not None else recorded_sys
         if _delay_op.target_id in states:
@@ -2443,7 +2443,7 @@ def replay_amendments(
             )
             continue
 
-        if as_of_t is not None and (corr_known_at is None or corr_known_at > as_of_t):
+        if ceiling is not None and (corr_known_at is None or corr_known_at > ceiling):
             _correction_outcome_by_id[corr.operation_id] = ExecutionStatus.PENDING
             applications.append(
                 _corr_application(

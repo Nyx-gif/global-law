@@ -148,7 +148,7 @@ than the query cutoff, so replay may know an event the query says is not known y
 Smallest reproducer: `event("e", recorded_at=2024-02-10, unknown_date=True)`, one text op
 recorded 2024-01-20, query at 2024-03-01. Replay applies, selector refuses EXACT.
 
-### 3.2 Class (ii) — different code: **present, but not in the shared gate; four named sites**
+### 3.2 Class (ii) — different code: **present, but not in the shared gate; five named sites**
 
 These are real code differences at *equal* known_at; none of them is what the STEP04 residual
 called the cutoff mismatch, but they must be decided separately:

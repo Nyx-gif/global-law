@@ -1,0 +1,13 @@
+STEP13 test evidence (run by lead on working tree before commit)
+tree: bccd9b3b3cca4d60c4d3277e4175b138403ebd3f + uncommitted STEP13-unify delta
+command: cd global-law && PYTHONPATH=temporal-engine/src python3 -m unittest discover -s temporal-engine/tests
+----------------------------------------------------------------------
+Ran 650 tests in 1.806s
+
+OK
+EXIT=0
+command2: cd global-law/temporal-engine && PYTHONPATH=src python3 -m pytest -q
+........................................                                 [100%]
+650 passed, 9254 subtests passed in 2.71s
+EXIT2=0
+golden sha256: 4865a153f4418ea8266bbae60366bb3183e3cade95985d8cae2f32c9b3dab7fb  temporal-engine/tests/fixtures/step08_replay_golden.json

@@ -508,16 +508,26 @@ class Step13UnifiedReplayCeiling(unittest.TestCase):
         recorded T3, after the ceiling.  Before unification the gate used
         the operation's own T3, saw the bad event and withheld (UNRESOLVED)
         while ``commencement_of`` at T2 did not know it — replay knowing
-        more than its own ceiling.  Now every surface agrees at T2."""
+        more than its own ceiling.  Now every surface agrees at T2, and the
+        four visibility checks are unified on the same ceiling as well:
+        an operation recorded T3, after the explicit T2 ceiling, is not
+        known in this snapshot, so it stays PENDING (expert ruling) — no
+        application under a smaller ceiling."""
         operations = [_text(recorded_at=T3)]
         events = [_known_event(recorded_at=T1), _bad_event(recorded_at=T3)]
         result = replay_amendments(
             base_versions=[base()], operations=operations, provisions=prov(),
             recorded_at=T2, commencements=events,
         )
-        self.assertEqual(_replay_text_status(result), "APPLIED")
-        self.assertEqual(_replay_comm(result), ("KNOWN_COMMENCED", "2020-01-15", ()))
-        entry = {c.target_id: c for c in result.commencement}["p1"]
+        self.assertEqual(_replay_text_status(result), "PENDING")
+        # The sole operation is PENDING at the ceiling, so this replay call
+        # creates no commencement record for the target at all.
+        self.assertIsNone(_replay_comm(result))
+        # The same field values, proven on the analytic door with the same
+        # inputs at the same ceiling.
+        entry = commencement_of("p1", commencements=events, operations=operations, known_at=T2)
+        self.assertEqual(entry.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(entry.commencement_date.value, date(2020, 1, 15))
         self.assertEqual(entry.known_at_ceiling, T2)
         self.assertEqual(entry.operations_after_ceiling, 1)
 
@@ -644,6 +654,64 @@ class Step13UnifiedReplayCeiling(unittest.TestCase):
         self.assertEqual(entry.known_at_ceiling, T2)
         self.assertEqual(entry.operations_after_ceiling, 1)
         self.assertFalse(entry.delayed)
+
+
+class Step13VisibilityChecksUnifiedCeiling(unittest.TestCase):
+    """Expert third review (PR #3): the four replay visibility checks take
+    the call's single ``ceiling`` -- not ``as_of_transaction`` alone -- and
+    ``operations_after_ceiling`` on a ``commencement_of`` result counts
+    only this target's operations."""
+
+    def test_visibility_checks_use_ceiling_not_as_of_transaction(self) -> None:
+        """Explicit ``recorded_at=T2`` (the ceiling) is smaller than
+        ``as_of_transaction=T3`` and the text operation is recorded
+        between them (2024-02-15).  The operation is not known at the
+        ceiling, so it is not applied (PENDING); before unification the
+        main visibility check compared against T3, let it through, and
+        replay APPLIED it while the gate and ``commencement_of`` judged
+        the same call at T2.  No application under a smaller ceiling."""
+        between = datetime(2024, 2, 15, tzinfo=UTC)
+        operations = [_text(recorded_at=between)]
+        events = [_known_event(recorded_at=T1), _bad_event(recorded_at=T3)]
+        result = replay_amendments(
+            base_versions=[base()], operations=operations, provisions=prov(),
+            as_of_transaction=T3, recorded_at=T2, commencements=events,
+        )
+        self.assertEqual(_replay_text_status(result), "PENDING")
+        # The gate and commencement_of agree on the same T2 cut: the known
+        # T1 event is in, the bad T3 event is not known yet, and the late
+        # operation is counted after the ceiling.
+        self.assertEqual(_gate(operations, events, known_at=T2), ("KNOWN_COMMENCED", "2020-01-15"))
+        self.assertEqual(_co(operations, events, known_at=T2), ("KNOWN_COMMENCED", "2020-01-15", ()))
+        direct = commencement_of("p1", operations=operations, commencements=events, known_at=T2)
+        self.assertEqual(direct.status.value, "KNOWN_COMMENCED")
+        self.assertEqual(direct.known_at_ceiling, T2)
+        self.assertEqual(direct.operations_after_ceiling, 1)
+        # Control: without the smaller explicit recorded_at the ceiling is
+        # as_of_transaction=T3, the operation recorded 2024-02-15 is known
+        # at it, and the bad T3 event is invisible to its own gate, so the
+        # same operation applies.
+        control = replay_amendments(
+            base_versions=[base()], operations=operations, provisions=prov(),
+            as_of_transaction=T3, commencements=events,
+        )
+        self.assertEqual(_replay_text_status(control), "APPLIED")
+
+    def test_operations_after_ceiling_counts_only_this_targets_operations(self) -> None:
+        """Two operations recorded after the ceiling, one per target:
+        each target's result counts only its own operation (1, not 2)."""
+        p1_late = _text(recorded_at=T3, oid="p1_late")
+        p2_late = op(
+            "p2_late", date(2021, 1, 1), SYN + " v1",
+            old_text="original", recorded_at=T3, target_id="p2",
+        )
+        operations = [p1_late, p2_late]
+        result_p1 = commencement_of("p1", operations=operations, known_at=T2)
+        result_p2 = commencement_of("p2", operations=operations, known_at=T2)
+        self.assertEqual(result_p1.known_at_ceiling, T2)
+        self.assertEqual(result_p1.operations_after_ceiling, 1)
+        self.assertEqual(result_p2.known_at_ceiling, T2)
+        self.assertEqual(result_p2.operations_after_ceiling, 1)
 
 
 if __name__ == "__main__":
