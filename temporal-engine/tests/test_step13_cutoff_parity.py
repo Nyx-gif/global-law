@@ -679,6 +679,15 @@ class Step13VisibilityChecksUnifiedCeiling(unittest.TestCase):
             as_of_transaction=T3, recorded_at=T2, commencements=events,
         )
         self.assertEqual(_replay_text_status(result), "PENDING")
+        # The PENDING reason names the cut actually compared against --
+        # the replay ceiling (T2) -- not ``as_of_transaction`` (T3), even
+        # though the operation is known at as_of_transaction.
+        pending = next(a for a in result.applications if a.operation_id == "text")
+        self.assertEqual(
+            pending.reason,
+            "recorded time unknown or after the replay ceiling; operation not yet known to the system",
+        )
+        self.assertNotIn("as_of_transaction", pending.reason)
         # The gate and commencement_of agree on the same T2 cut: the known
         # T1 event is in, the bad T3 event is not known yet, and the late
         # operation is counted after the ceiling.
@@ -697,6 +706,33 @@ class Step13VisibilityChecksUnifiedCeiling(unittest.TestCase):
             as_of_transaction=T3, commencements=events,
         )
         self.assertEqual(_replay_text_status(control), "APPLIED")
+
+    def test_correction_pending_reason_names_the_replay_ceiling(self) -> None:
+        """Correction visibility: a correction recorded between the
+        explicit ceiling T2 and ``as_of_transaction=T3`` stays PENDING,
+        and its reason names the replay ceiling -- the cut actually
+        compared against -- not ``as_of_transaction``."""
+        between = datetime(2024, 2, 15, tzinfo=UTC)
+        operations = [
+            _text(recorded_at=T1),
+            op(
+                "corr", date(2021, 1, 1), SYN + " v1-corrected",
+                otype=AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT,
+                recorded_at=between, corrects_operation_id="text",
+                old_text="original",
+            ),
+        ]
+        result = replay_amendments(
+            base_versions=[base()], operations=operations, provisions=prov(),
+            as_of_transaction=T3, recorded_at=T2,
+        )
+        corr_app = next(a for a in result.applications if a.operation_id == "corr")
+        self.assertEqual(corr_app.status.value, "PENDING")
+        self.assertEqual(
+            corr_app.reason,
+            "correction recorded time unknown or after the replay ceiling; not yet known to the system",
+        )
+        self.assertNotIn("as_of_transaction", corr_app.reason)
 
     def test_delay_overlay_visibility_uses_ceiling_not_as_of_transaction(self) -> None:
         """Fifth check: the DELAY overlay's stamp takes the same ceiling.

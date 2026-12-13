@@ -5,6 +5,8 @@ NEED: لا شيء من المالك؛ قرار مدير/خبير على الال
 
 # STEP13_UNIFY_ICEMAN_AUDIT — توحيد سقف القطع داخل replay (حكم الخبير: سقف واحد لكل استدعاء)
 
+> **ملاحظة أسبقية (أضافتها القيادة، 2026-12-13):** عند أي تعارض بين متن هذا المستند وملحقه الختامي أو الكود الحالي، الملحق والكود يحكمان. تحديداً: فقرة INFO-1 في المتن (أربع فحوص على as_of_t) وعدّ `operations_after_ceiling` غير المقيد بالهدف كلاهما متجاوَزان بالملحق الختامي وبكوميتات التوحيد اللاحقة على نفس الفرع؛ لا تقرأ المتن وحده على أنه الحالة الحالية.
+
 ## النطاق (دلتا فقط)
 - الفرع/HEAD وقت التدقيق: `fix/task-003b-temporal-integrity` @ `e86972a8e54 STEP12 follow-up (b)...` (غير ملتزم فوقه).
 - الدلتا غير الملتزمة المدققة (`git diff --name-only`): `temporal-engine/src/temporal_engine/amendments.py` (+106/-12)، `temporal-engine/tests/test_step06_caller_audit.py` (pin سطر فقط)، `temporal-engine/tests/test_step13_cutoff_parity.py` (+176). لا ملفات أخرى.

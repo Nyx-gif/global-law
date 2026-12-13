@@ -2023,14 +2023,14 @@ def replay_amendments(
             _mark_target(states, target, known_instruments, instruments_repealed, None, UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE, op.operation_id, invalid=False, conflicted=False)
             continue
 
-        # ---- not yet recorded at as_of_transaction -> PENDING
+        # ---- not yet recorded at the replay ceiling -> PENDING
         if ceiling is not None and (op_known_at is None or op_known_at > ceiling):
             applications.append(
                 base_app(
                     ExecutionStatus.PENDING,
                     ValidationStatus.VALID,
                     ConflictStatus.NONE,
-                    "recorded time unknown or after as_of_transaction; operation not yet known to the system",
+                    "recorded time unknown or after the replay ceiling; operation not yet known to the system",
                 )
             )
             _mark_target(states, target, known_instruments, instruments_repealed, None, UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE, op.operation_id, invalid=False, conflicted=False)
@@ -2452,7 +2452,7 @@ def replay_amendments(
                     ExecutionStatus.PENDING,
                     ValidationStatus.VALID,
                     ConflictStatus.NONE,
-                    "correction recorded time unknown or after as_of_transaction; not yet known to the system",
+                    "correction recorded time unknown or after the replay ceiling; not yet known to the system",
                 )
             )
             continue
