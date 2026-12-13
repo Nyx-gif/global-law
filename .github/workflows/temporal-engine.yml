@@ -5,7 +5,7 @@ name: temporal-engine
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, work/temporal-engine-foundation]
   push:
     branches: [work/temporal-engine-foundation]
   workflow_dispatch:
