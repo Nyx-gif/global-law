@@ -1,4 +1,4 @@
-# OD-MODEL — External AI model providers (owner-approved 2026-12-01)
+# OD-MODEL — External AI model providers (recorded as owner-approved 2026-12-01; no verbatim owner text on file)
 
 ## Decision
 Owner approves **external AI model providers as an allowed architectural

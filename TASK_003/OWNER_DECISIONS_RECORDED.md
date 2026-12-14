@@ -1,11 +1,11 @@
 # Owner decisions recorded
 
-Kind: descriptive. Audience: owner, architects, engineers. Purpose: official record of the 12 consolidated owner decisions, recorded 2026-12-01 in direct conversation with the owner. Non-goals: no production approval, no real-data import approval without data and rights evidence, no merge, no release, no TASK 004.
+Kind: descriptive. Audience: owner, architects, engineers. Purpose: official record of the 12 consolidated owner decisions, recorded 2026-12-01 from the `TASK 003-A Final Closure master execution prompt` stated to carry the owner's approval; no verbatim owner text, channel or time is on file (see Provenance below). Non-goals: no production approval, no real-data import approval without data and rights evidence, no merge, no release, no TASK 004.
 
 ## Status
 
 - Decision questions: `OWNER_DECISIONS_BATCH.md` (12 categories).
-- Owner action: adopted the recommended default of every category ("adopt all 12 recommendations"), 2026-12-01.
+- Recorded owner action, from the prompt cited in Provenance rather than from his words: adopted the recommended default of every category ("adopt all 12 recommendations"), 2026-12-01.
 - This closes the **decision** half of `OWNER_DATA_AND_EVIDENCE_GATE`. The **evidence** half stays open: real data (`OWNER_DATA_REQUIREMENTS.md`), per-source rights documents, human/legal review.
 - `PROJECT_STAGE=OWNER_DATA_AND_EVIDENCE_GATE`. `PROJECT_STATUS=OWNER_DECISIONS_RECORDED_WAITING_FOR_DATA_RIGHTS_AND_REVIEW`.
 
@@ -51,7 +51,7 @@ The twelve remain in force exactly as written. Every one of them is a restrictio
 
 - Conversation record, 2026-12-01: owner selected "adopt all 12 recommendations" for the decision question covering the 12-category table. **This describes his selection; it is not his words, and the instrument cited is our execution prompt rather than a verbatim record. See the provenance section above.**
 - Recommendation basis: `OWNER_DECISIONS_BATCH.md` recommended defaults; `TASK_002/BUILD_VS_REUSE_ANALYSIS.md`; `TASK_003/REUSE_AND_BUILD_DECISIONS.md`.
-- Confidence: the *record* is `VERIFIED`; the recommendations were `ASSUMED` until this record, and are owner-approved as of 2026-12-01.
+- Confidence: the *record* is `VERIFIED`; the recommendations were `ASSUMED` until this record, and are recorded as owner-approved as of 2026-12-01, from the prompt cited in Provenance rather than from any verbatim owner text.
 
 ---
 
@@ -64,7 +64,7 @@ The twelve remain in force exactly as written. Every one of them is a restrictio
 
 Source: TASK 003-A Final Closure master execution prompt, stated to carry the owner's approval of 2026-12-01. The prompt is our document, not his words; see the provenance section above. **Historical note:** recorded `OD-RIGHTS` row 2 says "`REUSE_PROHIBITED` cannot be overridden" and `OD-RIGHTS-008` says it cannot be overridden; this clarifies scope. It does **not** mean `REUSE_PROHIBITED` can be bypassed.
 
-Owner-confirmed:
+Recorded as owner-confirmed, from the prompt cited above; no verbatim owner text is on file:
 
 1. Legal/intellectual materials were researched and downloaded by the owner.
 2. Owner-identified sources are official sources and publicly accessible.
@@ -85,11 +85,11 @@ Owner-confirmed:
 
 Implementation distinction: not a blanket licence for every source; not classify all owner-collected sources prohibited for lack of a licence; represent actual evidence + uncertainty; preserve reassessment; **no scraping / paywall bypass / unauthorized access**; no real source data imported now. **Does not** change `check_rights` `REUSE_PROHIBITED → DENY` (cannot bypass reuse); reassessment is a distinct authorized rights-mutation step, not a reuse bypass. **Supersedes/Clarifies** any code/doc phrasing `REUSE_PROHIBITED` terminal/irreversible; **not** "always `REUSE_ALLOWED`"; not blanket production reuse.
 
-### OD-MODEL — Owner approval: external AI model providers
+### OD-MODEL — Recorded owner approval (attribution qualified; see Provenance): external AI model providers
 
 Source: TASK 003-A Final Closure master execution prompt, stated to carry the owner's approval of 2026-12-01. The prompt is our document, not his words; see the provenance section above.
 
-Owner approves **external AI model providers as an allowed architectural capability.** Recorded as owner-approved direction.
+The owner's recorded approval covers **external AI model providers as an allowed architectural capability.** Recorded as owner-approved direction, with the attribution qualified as above: the instrument is the `TASK 003-A Final Closure master execution prompt` stated to carry his approval, not a verbatim record of his words. Neither the permission granted here nor the prohibitions below are weakened by that qualification.
 
 Implementation requirements:
 1. External providers supported through controlled provider interfaces/config.
