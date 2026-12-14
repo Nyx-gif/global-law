@@ -1,9 +1,9 @@
 # OD-MODEL — External AI model providers (recorded as owner-approved 2026-12-01; no verbatim owner text on file)
 
 ## Decision
-Owner approves **external AI model providers as an allowed architectural
+The owner's recorded approval covers **external AI model providers as an allowed architectural
 capability.** Recorded append-only in `TASK_003/OWNER_DECISIONS_RECORDED.md`
-(OD-MODEL, 2026-12-01).
+(OD-MODEL, 2026-12-01), with the attribution qualified as the Provenance section below states: the instrument is the `TASK 003-A Final Closure master execution prompt` stated to carry his approval, not a verbatim record of his words. The permission and the prohibitions that follow are unchanged.
 
 ## Provenance (added 2026-12-15)
 
