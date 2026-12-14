@@ -179,7 +179,10 @@ CREATE TABLE amendment_operations (
     new_effective_uncertainty TEXT,
     new_effective_original_text TEXT,
     payload TEXT NOT NULL DEFAULT '{}',
-    evidence_ids TEXT NOT NULL DEFAULT '[]'
+    evidence_ids TEXT NOT NULL DEFAULT '[]',
+    recorded_at TEXT,
+    slot_address TEXT,
+    address_source TEXT
 );
 
 CREATE TABLE repeal_events (
@@ -201,7 +204,21 @@ CREATE TABLE commencement_events (
     condition TEXT,
     unknown_date INTEGER NOT NULL,
     evidence_id TEXT NOT NULL REFERENCES evidence(evidence_id),
-    source_amendment_id TEXT NOT NULL
+    source_amendment_id TEXT NOT NULL,
+    recorded_at TEXT,
+    commencement_lower TEXT,
+    commencement_upper TEXT,
+    precision_kind TEXT,
+    commencement_date_json TEXT
+);
+
+CREATE TABLE condition_fulfillments (
+    fulfillment_id TEXT PRIMARY KEY,
+    condition_event_id TEXT NOT NULL REFERENCES commencement_events(event_id),
+    fulfilled_at_json TEXT NOT NULL,
+    evidence_id TEXT NOT NULL REFERENCES evidence(evidence_id),
+    source_amendment_id TEXT,
+    recorded_at TEXT
 );
 
 CREATE TABLE transitional_provisions (
@@ -245,6 +262,12 @@ CREATE INDEX idx_provision_versions_legal ON provision_versions(legal_start, leg
 CREATE INDEX idx_amendment_operations_target ON amendment_operations(target_id);
 CREATE INDEX idx_amendment_operations_effective ON amendment_operations(effective_date, legal_order);
 CREATE INDEX idx_audit_target ON audit_records(target_id, occurred_at);
+CREATE INDEX idx_commencement_events_target_recorded
+    ON commencement_events(target_id, recorded_at, event_id);
+CREATE INDEX idx_commencement_events_recorded
+    ON commencement_events(recorded_at, event_id);
+CREATE INDEX idx_condition_fulfillments_event_recorded
+    ON condition_fulfillments(condition_event_id, recorded_at);
 
 CREATE TRIGGER provision_versions_append_only_update BEFORE UPDATE ON provision_versions BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 CREATE TRIGGER provision_versions_append_only_delete BEFORE DELETE ON provision_versions BEGIN SELECT RAISE(ABORT, 'append-only'); END;
@@ -254,5 +277,7 @@ CREATE TRIGGER amendment_operations_append_only_update BEFORE UPDATE ON amendmen
 CREATE TRIGGER amendment_operations_append_only_delete BEFORE DELETE ON amendment_operations BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 CREATE TRIGGER audit_records_append_only_update BEFORE UPDATE ON audit_records BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 CREATE TRIGGER audit_records_append_only_delete BEFORE DELETE ON audit_records BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TRIGGER condition_fulfillments_append_only_update BEFORE UPDATE ON condition_fulfillments BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TRIGGER condition_fulfillments_append_only_delete BEFORE DELETE ON condition_fulfillments BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 
 INSERT INTO schema_migrations(version, name, applied_at) VALUES (1, '001_initial', datetime('now'));

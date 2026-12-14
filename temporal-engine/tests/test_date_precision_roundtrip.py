@@ -263,7 +263,9 @@ class OrderingAfterRoundTripTests(StorageFixture):
         month = LegalDate.known(date(2024, 5, 1), precision=DatePrecision.MONTH)
         self.storage.append_amendment_operation(operation_with(month))
         loaded = self.storage.list_amendment_operations(PROVISION)[0]
-        self.assertEqual(compare_legal_dates(loaded.effective_date, LegalDate.known(date(2024, 5, 1))), 0)
+        # H4: a month-precision date is a range, so its relation to a day inside
+        # that month is indeterminate; it is still before the next month.
+        self.assertIsNone(compare_legal_dates(loaded.effective_date, LegalDate.known(date(2024, 5, 1))))
         self.assertEqual(compare_legal_dates(loaded.effective_date, LegalDate.known(date(2024, 6, 1))), -1)
 
     def test_conflicting_date_stays_indeterminate_after_reload(self) -> None:

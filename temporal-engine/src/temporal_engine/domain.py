@@ -6,10 +6,11 @@ conflated with None. No object asserts legal authority or production readiness.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import Mapping, Sequence
 from types import MappingProxyType
+import unicodedata
 
 
 class JurisdictionLevel(str, Enum):
@@ -111,6 +112,88 @@ class AmendmentOperationType(str, Enum):
     SET_EFFECTIVE_DATE = "SET_EFFECTIVE_DATE"
     RETROACTIVE_EFFECT = "RETROACTIVE_EFFECT"
     CORRECT_PREVIOUS_AMENDMENT = "CORRECT_PREVIOUS_AMENDMENT"
+
+
+_SLOT_LEVELS: tuple[str, ...] = ("article", "paragraph", "item", "letter")
+_LEVEL_INDEX = {level: index for index, level in enumerate(_SLOT_LEVELS)}
+_ARABIC_INDIC_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def _normalize_slot_label(label: str) -> str:
+    """The one normalization home for structural labels; never called at read time."""
+    if not isinstance(label, str):
+        raise ValueError("slot label must be a string")
+    normalized = (
+        unicodedata.normalize("NFKC", label)
+        .translate(_ARABIC_INDIC_TO_ASCII)
+        .strip()
+        .casefold()
+    )
+    if not normalized:
+        raise ValueError("slot label must not be empty")
+    return normalized
+
+
+class AddressSource(str, Enum):
+    EXPLICIT = "EXPLICIT"
+    DERIVED = "DERIVED"
+
+
+class SlotRelation(str, Enum):
+    EQUAL = "EQUAL"
+    CONTAINS = "CONTAINS"
+    CONTAINED = "CONTAINED"
+    DISJOINT = "DISJOINT"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class SlotAddress:
+    segments: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.segments, tuple):
+            raise ValueError("slot segments must be a tuple of (level, label) pairs")
+        previous = -1
+        normalized: list[tuple[str, str]] = []
+        for segment in self.segments:
+            if not (isinstance(segment, tuple) and len(segment) == 2):
+                raise ValueError("slot segments must be (level, label) pairs")
+            level, label = segment
+            if level not in _LEVEL_INDEX:
+                raise ValueError(
+                    f"unknown slot level {level!r}; expected one of {_SLOT_LEVELS}"
+                )
+            index = _LEVEL_INDEX[level]
+            if index <= previous:
+                raise ValueError(
+                    "slot levels must be strictly ascending and unique: "
+                    "article < paragraph < item < letter"
+                )
+            previous = index
+            normalized.append((level, _normalize_slot_label(label)))
+        object.__setattr__(self, "segments", tuple(normalized))
+
+    def relation(self, other: "SlotAddress") -> SlotRelation:
+        a, b = self.segments, other.segments
+        if a == b:
+            return SlotRelation.EQUAL
+        labels_a, labels_b = dict(a), dict(b)
+        for level in _SLOT_LEVELS:
+            if (
+                level in labels_a
+                and level in labels_b
+                and labels_a[level] != labels_b[level]
+            ):
+                return SlotRelation.DISJOINT
+        if len(a) < len(b) and b[: len(a)] == a:
+            return SlotRelation.CONTAINS
+        if len(b) < len(a) and a[: len(b)] == b:
+            return SlotRelation.CONTAINED
+        return SlotRelation.UNKNOWN
+
+
+WHOLE_TARGET = SlotAddress(())
 
 
 class ExecutionStatus(str, Enum):
@@ -237,6 +320,35 @@ class LegalDate:
         return self.value
 
 
+def legal_date_span(d: LegalDate) -> tuple[date | None, date | None]:
+    """Half-open [lower, upper) span covered by a fully known date; (None, None) otherwise.
+
+    DAY -> [value, value + 1 day); MONTH -> [first of month, first of next
+    month); YEAR -> [1 January, 1 January next year).  A date that is not
+    KNOWN, has no value, or has UNKNOWN precision has no span.  CONDITIONAL
+    and CONFLICTING dates have no span even when they carry an anchor value.
+    The projection is mechanical; callers own meaning.
+    """
+    if (
+        d.knowledge is not DateKnowledge.KNOWN
+        or d.value is None
+        or d.precision is DatePrecision.UNKNOWN
+    ):
+        return (None, None)
+    value = d.value
+    if d.precision is DatePrecision.YEAR:
+        return (date(value.year, 1, 1), date(value.year + 1, 1, 1))
+    if d.precision is DatePrecision.MONTH:
+        start = date(value.year, value.month, 1)
+        end = (
+            date(value.year + 1, 1, 1)
+            if value.month == 12
+            else date(value.year, value.month + 1, 1)
+        )
+        return (start, end)
+    return (value, value + timedelta(days=1))
+
+
 @dataclass(frozen=True)
 class LegalInterval:
     """Legal valid time interval. Start inclusive, end exclusive by default."""
@@ -259,6 +371,47 @@ class LegalInterval:
                 f"inverted legal interval: start {self.start.value} > end {self.end.value}"
             )
 
+    @staticmethod
+    def _possible_range(value: LegalDate) -> tuple[date, date] | None:
+        """Possible calendar range ``[low, high)`` for a coarse known date."""
+
+        if value.value is None:
+            return None
+        if value.precision == DatePrecision.YEAR:
+            return (date(value.value.year, 1, 1), date(value.value.year + 1, 1, 1))
+        if value.precision == DatePrecision.MONTH:
+            low = date(value.value.year, value.value.month, 1)
+            if value.value.month == 12:
+                high = date(value.value.year + 1, 1, 1)
+            else:
+                high = date(value.value.year, value.value.month + 1, 1)
+            return (low, high)
+        return None
+
+    def _start_ok(self, as_of: date) -> bool | None:
+        assert self.start.value is not None
+        possible = self._possible_range(self.start)
+        if possible is not None:
+            low, high = possible
+            if as_of < low:
+                return False
+            if as_of >= high:
+                return True
+            return None
+        return as_of >= self.start.value if self.start_inclusive else as_of > self.start.value
+
+    def _end_ok(self, as_of: date) -> bool | None:
+        assert self.end.value is not None
+        possible = self._possible_range(self.end)
+        if possible is not None:
+            low, high = possible
+            if as_of < low:
+                return True
+            if as_of >= high:
+                return False
+            return None
+        return as_of <= self.end.value if self.end_inclusive else as_of < self.end.value
+
     def contains(self, as_of: date) -> bool | None:
         # OD-TIME-006: CONFLICTING / CONDITIONAL are never treated as known;
         # unknown boundaries make membership indeterminate, not False/True.
@@ -279,14 +432,18 @@ class LegalInterval:
         elif self.start.value is None:
             return None
         else:
-            start_ok = as_of >= self.start.value if self.start_inclusive else as_of > self.start.value
+            start_ok = self._start_ok(as_of)
         if self.end.knowledge == DateKnowledge.NOT_APPLICABLE:
             end_ok = True
         elif self.end.value is None:
             return None
         else:
-            end_ok = as_of <= self.end.value if self.end_inclusive else as_of < self.end.value
-        return bool(start_ok and end_ok)
+            end_ok = self._end_ok(as_of)
+        if start_ok is False or end_ok is False:
+            return False
+        if start_ok is None or end_ok is None:
+            return None
+        return True
 
 
 @dataclass(frozen=True)
@@ -515,6 +672,13 @@ class AmendmentOperation:
     new_effective_date: LegalDate | None = None
     payload: Mapping[str, str] = field(default_factory=dict)
     evidence_ids: tuple[str, ...] = ()
+    # TASK_003B C2: explicit system/transaction time at which this operation
+    # became known to the engine.  This is deliberately distinct from the
+    # legal ``effective_date``.  ``None`` preserves backward compatibility:
+    # replay then uses its explicit ``recorded_at`` fallback (never wall-clock).
+    recorded_at: datetime | None = None
+    slot_address: SlotAddress | None = None
+    address_source: AddressSource | None = None
 
     def __post_init__(self) -> None:
         if not self.evidence_id and not self.evidence_ids:
@@ -526,10 +690,35 @@ class AmendmentOperation:
         # invalid operation_type / dates are rejected, not silently accepted.
         if not isinstance(self.operation_type, AmendmentOperationType):
             object.__setattr__(self, "operation_type", AmendmentOperationType(self.operation_type))
+        if (self.slot_address is None) != (self.address_source is None):
+            raise ValueError("slot_address and address_source must be set together")
+        if self.slot_address is not None and not isinstance(self.slot_address, SlotAddress):
+            raise ValueError("slot_address must be a SlotAddress or None")
+        if self.address_source is not None and not isinstance(self.address_source, AddressSource):
+            raise ValueError("address_source must be an AddressSource or None")
+        if self.operation_type in {
+            AmendmentOperationType.RENUMBER_PROVISION,
+            AmendmentOperationType.MOVE_PROVISION,
+            AmendmentOperationType.MODIFY_SCOPE,
+        } and self.slot_address is not None:
+            raise ValueError("metadata operations carry no document slot address")
+        if self.operation_type in {
+            AmendmentOperationType.REPEAL_PROVISION,
+            AmendmentOperationType.REPEAL_INSTRUMENT,
+        }:
+            if self.slot_address is not None and self.slot_address != WHOLE_TARGET:
+                raise ValueError("a repeal addresses the whole target: SlotAddress(())")
+            if self.address_source is AddressSource.DERIVED:
+                raise ValueError("a repeal address is definitional, not derived")
         if not isinstance(self.effective_date, LegalDate):
             raise ValueError("AmendmentOperation.effective_date must be a LegalDate")
         if self.new_effective_date is not None and not isinstance(self.new_effective_date, LegalDate):
             raise ValueError("AmendmentOperation.new_effective_date must be a LegalDate or None")
+        if self.recorded_at is not None:
+            try:
+                object.__setattr__(self, "recorded_at", ensure_utc(self.recorded_at))
+            except Exception as exc:
+                raise ValueError("AmendmentOperation.recorded_at must be a timezone-aware datetime") from exc
 
 
 @dataclass(frozen=True)
@@ -552,6 +741,45 @@ class CommencementEvent:
     unknown_date: bool
     evidence_id: str
     source_amendment_id: str
+    recorded_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.recorded_at is not None:
+            try:
+                object.__setattr__(self, "recorded_at", ensure_utc(self.recorded_at))
+            except Exception as exc:
+                raise ValueError(
+                    "CommencementEvent.recorded_at must be a timezone-aware datetime"
+                ) from exc
+
+
+@dataclass(frozen=True)
+class ConditionFulfillment:
+    """A record that the condition on one commencement event was fulfilled.
+
+    The free-text ``CommencementEvent.condition`` is display/interpretation
+    only; this record is the decision.  ``fulfilled_at`` is the legal date the
+    condition was met and is evidence metadata — it does not replace the
+    event's provisional commencement date.  ``recorded_at`` is system time: a
+    record with ``None``, or one recorded after a caller's cutoff, never
+    resolves the condition.
+    """
+
+    fulfillment_id: str
+    condition_event_id: str
+    fulfilled_at: LegalDate
+    evidence_id: str
+    source_amendment_id: str | None = None
+    recorded_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.recorded_at is not None:
+            try:
+                object.__setattr__(self, "recorded_at", ensure_utc(self.recorded_at))
+            except Exception as exc:
+                raise ValueError(
+                    "ConditionFulfillment.recorded_at must be a timezone-aware datetime"
+                ) from exc
 
 
 @dataclass(frozen=True)

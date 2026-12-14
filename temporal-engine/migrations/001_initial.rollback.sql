@@ -1,3 +1,7 @@
+DROP INDEX IF EXISTS idx_condition_fulfillments_event_recorded;
+DROP TABLE IF EXISTS condition_fulfillments;
+DROP INDEX IF EXISTS idx_commencement_events_recorded;
+DROP INDEX IF EXISTS idx_commencement_events_target_recorded;
 DROP INDEX IF EXISTS idx_audit_target;
 DROP INDEX IF EXISTS idx_amendment_operations_effective;
 DROP INDEX IF EXISTS idx_amendment_operations_target;

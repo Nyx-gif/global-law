@@ -28,19 +28,25 @@ jurisdiction data is embedded.
 """
 from __future__ import annotations
 
+import dataclasses
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from difflib import unified_diff
 from typing import Iterable, Mapping, Sequence
 
 from .domain import (
+    AmendmentOperation,
+    AmendmentOperationType,
     BitemporalInterval,
+    CommencementEvent,
+    ConditionFulfillment,
     ConflictStatus,
     DateKnowledge,
     DatePrecision,
     EvidenceRecord,
     EvidenceVerificationStatus,
+    ExecutionStatus,
     HumanReviewStatus,
     InstrumentVersion,
     Jurisdiction,
@@ -55,8 +61,16 @@ from .domain import (
     TemporalAxis,
     TransactionInterval,
     UncertaintyStatus,
+    ValidationStatus,
     ensure_utc,
     utc_now,
+)
+from .commencement import (
+    COMMENCEMENT_TYPES,
+    CommencementStatus,
+    commencement_events_after_ceiling,
+    commencement_gate,
+    condition_fulfillments_after_ceiling,
 )
 
 __all__ = [
@@ -85,6 +99,7 @@ __all__ = [
     "utc_now",
     # constants
     "MIN_TRANSACTION_TIME",
+    "REPLAY_EPOCH",
     "MAX_TRANSACTION_TIME",
     "UNKNOWN_DATE",
     "NOT_APPLICABLE_DATE",
@@ -118,10 +133,12 @@ __all__ = [
     # ordering
     "compare_legal_dates",
     "compare_dates",
+    "effective_order_date",
     "is_before",
     "is_on_or_before",
     "is_after",
     "is_on_or_after",
+    "operation_sort_key",
     "sort_known",
     "sort_known_first",
     # intervals
@@ -166,6 +183,9 @@ __all__ = [
 
 #: Explicit "no system time at all" lower bound (timezone-aware UTC).
 MIN_TRANSACTION_TIME: datetime = datetime(1, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+#: Deterministic system time used for reconstructed versions when no explicit
+#: ``recorded_at`` is supplied.  Never "now".
+REPLAY_EPOCH: datetime = MIN_TRANSACTION_TIME
 #: Explicit upper bound for system time (timezone-aware UTC).
 MAX_TRANSACTION_TIME: datetime = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)
 #: Explicit unknown legal date.
@@ -405,13 +425,48 @@ def _ordering_key(value: LegalDate) -> tuple[int, int] | None:
     return None
 
 
+def _legal_date_range(value: LegalDate) -> tuple[date, date] | None:
+    if not is_known(value) or value.value is None:
+        return None
+    if value.precision == DatePrecision.YEAR:
+        return (date(value.value.year, 1, 1), date(value.value.year + 1, 1, 1))
+    if value.precision == DatePrecision.MONTH:
+        low = date(value.value.year, value.value.month, 1)
+        high = (
+            date(value.value.year + 1, 1, 1)
+            if value.value.month == 12
+            else date(value.value.year, value.value.month + 1, 1)
+        )
+        return (low, high)
+    return None
+
+
 def compare_legal_dates(a: LegalDate, b: LegalDate) -> int | None:
     """Compare two legal dates.
 
     Returns ``-1``/``0``/``1``, or ``None`` when ordering cannot be decided
     because either date is unknown / not applicable / conflicting /
     conditional.  Unknown is never silently treated as earliest or latest.
+    Coarse month/year dates compare only when their possible ranges are
+    disjoint; overlapping coarse ranges are indeterminate.
     """
+
+    if is_known(a) and is_known(b) and (
+        a.precision != DatePrecision.DAY or b.precision != DatePrecision.DAY
+    ):
+        def _range(v: LegalDate) -> tuple[date, date]:
+            possible = _legal_date_range(v)
+            if possible is not None:
+                return possible
+            assert v.value is not None
+            return (v.value, date.fromordinal(v.value.toordinal() + 1))
+
+        range_a, range_b = _range(a), _range(b)
+        if range_a[1] <= range_b[0]:
+            return -1
+        if range_b[1] <= range_a[0]:
+            return 1
+        return None
 
     ka = _ordering_key(a)
     kb = _ordering_key(b)
@@ -575,6 +630,22 @@ class VersionSelection:
     evidence_ids: tuple[str, ...] = ()
     source_id: str | None = None
     reason: str = ""
+    # STEP13 (expert option (b), increment 1): display only, never a verdict
+    # input. The selector's gate cutoff for this call is the normalized
+    # transaction_time actually used (``t``), or None when open; the count
+    # is how many supplied operations were recorded strictly after it, so a
+    # replay/selector cutoff difference is visible in the output itself.
+    known_at_ceiling: datetime | None = None
+    operations_after_ceiling: int = 0
+    # PR #3 review item 1: the same ceiling, the same strict cut, at the two
+    # event doors -- how many of this target's commencement events, and how
+    # many fulfillment records of this target's conditioned events, were
+    # recorded after it.  Display only, never a verdict input, exactly like
+    # ``operations_after_ceiling``: the door shows what the ceiling cut so a
+    # caller can see the gap instead of reading a bare EXACT.  0 without a
+    # ceiling, and 0 when the selection has no target to scope to.
+    commencement_events_after_ceiling: int = 0
+    condition_fulfillments_after_ceiling: int = 0
 
     @property
     def is_exact(self) -> bool:
@@ -610,6 +681,223 @@ def _version_target_id(v: ProvisionVersion | InstrumentVersion) -> str:
     if isinstance(v, ProvisionVersion):
         return v.provision_id
     return v.instrument_id
+
+
+def _require_operations(operations: object) -> None:
+    """Reject ``None``: it is not a synonym for "no operation context"."""
+    if operations is None:
+        raise ValueError(
+            "operations must be a Sequence[AmendmentOperation]; got None. "
+            "Pass operations=() to assert that the caller has no operation context."
+        )
+
+
+def _require_commencements(commencements: object) -> None:
+    """Reject ``None``: it is not a synonym for "no commencement events"."""
+    if commencements is None:
+        raise ValueError(
+            "commencements must be a Sequence[CommencementEvent]; got None. "
+            "Pass commencements=() to assert that the caller has no commencement-event context."
+        )
+
+
+def _require_commencement_sources(storage: object, commencements: object) -> None:
+    """Reject two commencement authorities at once.
+
+    ``storage`` and an explicit non-empty ``commencements`` sequence are
+    alternative sources of commencement events.  Merging them would invent a
+    knowledge set no caller held; letting one silently win would ignore the
+    other.  A deliberate overlay is a named future mode, not default behaviour.
+    """
+    if storage is not None and commencements:
+        raise ValueError(
+            "storage and commencements are two commencement authorities; pass exactly one. "
+            f"Got storage={type(storage).__name__!r} and {len(commencements)} explicit commencement event(s)."
+        )
+
+
+def _require_condition_fulfillment_sources(storage: object, fulfillments: object) -> None:
+    """Reject two condition-fulfillment authorities at once, and ``None``.
+
+    ``storage`` and an explicit non-empty ``fulfillments`` sequence are
+    alternative sources of condition records.  Merging them would invent a
+    knowledge set no caller held; letting one silently win would ignore the
+    other.  ``None`` is rejected like ``commencements=None``: omission is
+    already the assertion ``()``.
+    """
+    if fulfillments is None:
+        raise ValueError(
+            "fulfillments must be a Sequence[ConditionFulfillment]; got None. "
+            "Pass fulfillments=() for no condition fulfillment context."
+        )
+    if storage is not None and fulfillments:
+        raise ValueError(
+            "storage and fulfillments are two condition-fulfillment authorities; pass exactly one. "
+            f"Got storage={type(storage).__name__!r} and {len(fulfillments)} explicit condition fulfillment(s)."
+        )
+
+
+def _legacy_operation_precedes(
+    operations: Sequence[AmendmentOperation],
+    target_id: str,
+    legal_date: date | None,
+) -> bool:
+    """True iff an operation with *unknown recorded time* may legally precede.
+
+    ``operations`` must not be ``None``; the boundary validates it
+    (``_require_operations``).
+    Unknown system time is the only gap this predicate closes: replay can place
+    a known ``recorded_at`` on the transaction timeline, but cannot place
+    ``None``.  A known effective date on/before the queried legal date is
+    therefore enough to refuse an EXACT reconstruction claim.
+    """
+    if legal_date is None:
+        return False
+    return any(
+        op.target_id == target_id
+        and getattr(op, "recorded_at", None) is None
+        and is_known(op.effective_date)
+        and op.effective_date.value is not None
+        and op.effective_date.value <= legal_date
+        for op in operations
+    )
+
+
+# temporal.py — the selector-side decision channel
+_BAD_COMMENCEMENT = frozenset({
+    CommencementStatus.CONDITIONAL,
+    CommencementStatus.CONFLICTING,
+    CommencementStatus.UNKNOWN_COMMENCEMENT,
+})
+
+def _correction_gate_relevant(
+    target_id: str,
+    operations: Sequence[AmendmentOperation],
+    known_at: datetime | None,
+) -> bool:
+    """True when a known correction can change the gate's raw verdict for target_id.
+
+    Conservative: any match refuses EXACT; it never proves EXACT.  Callers must
+    consult this only while uncertainty is still EXACT (both current call sites do).
+    """
+    by_id = {op.operation_id: op for op in operations}
+    for c in operations:
+        if c.operation_type is not AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT:
+            continue
+        if not c.corrects_operation_id:
+            continue
+        if known_at is not None and c.recorded_at is not None:
+            if ensure_system_time(c.recorded_at) > known_at:
+                continue
+        # recorded_at is None: selector fallback = known at the cutoff (conservative).
+        t = by_id.get(c.corrects_operation_id)
+        if t is None:
+            continue  # target not supplied: same blindness as the gate
+        p = c.payload or {}
+        field = p.get("field") or p.get("corrected_field")
+        merged_target = p.get("target_id") or t.target_id
+        if field == "target_id":
+            value = p.get("value", p.get("corrected_value"))
+            if value is not None:
+                merged_target = value
+        if target_id != t.target_id and target_id != merged_target:
+            continue
+        if (
+            t.operation_type in COMMENCEMENT_TYPES
+            or p.get("operation_type") in COMMENCEMENT_TYPES
+            or field in {"new_effective_date", "effective_date", "operation_type"}
+            or c.new_effective_date is not None
+        ):
+            return True
+    return False
+
+def commencement_uncertainty(
+    target_id: str,
+    operations: Sequence[AmendmentOperation],
+    commencements: Sequence[CommencementEvent] = (),
+    *,
+    known_at: datetime | None = None,
+    fulfillments: Sequence[ConditionFulfillment] = (),
+) -> tuple[UncertaintyStatus, ConflictStatus] | None:
+    """R-bad: refuse EXACT when the commencement gate replay honours is bad.
+
+    Returns (UNRESOLVED_AMENDMENT, CONFLICTING_SOURCES) for a CONFLICTING gate,
+    (UNRESOLVED_AMENDMENT, NONE) for CONDITIONAL/UNKNOWN_COMMENCEMENT, else None.
+    ``known_at`` is the query's transaction_time (None = no system-time filter).
+    Commencement events with unknown recorded time, or recorded after
+    ``known_at``, refuse EXACT; the events never grant it.  A conditioned
+    event refuses EXACT unless a supplied ``fulfillments`` record proves it
+    fulfilled by ``known_at``.  Distinct known commencement dates pooled
+    across every visible source refuse EXACT as conflicting sources --
+    each event counts separately, while SET/DELAY operations contribute
+    only their single latest visible known date (the gate's
+    latest-is-safe rule), which can itself dispute an event date.
+    """
+    status, _date, _recorded = commencement_gate(
+        target_id, operations, commencements, known_at=known_at, fulfillments=fulfillments
+    )
+    if status is CommencementStatus.CONFLICTING:
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.CONFLICTING_SOURCES
+    if status is not None and status in _BAD_COMMENCEMENT:
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.NONE
+    if _correction_gate_relevant(target_id, operations, known_at):
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.NONE
+    # PR #3 review: two independent commencement events known at the
+    # cutoff with different known dates conflict exactly as in
+    # ``commencement_of`` (distinct known dates > 1): the gate above
+    # picks the latest date as its safe date, but the query door must
+    # not claim EXACT on a date the sources dispute.  Events the gate
+    # already rejected never reach this check (bad status returned
+    # above), so conditioned/unknown events contribute nothing here
+    # either; final check, after the correction gate, so every prior
+    # refusal keeps its existing precedence.
+    # PR #3 delegated ruling (2026), narrowed by the leader's two-delay
+    # decision: the pool is every known commencement source visible at
+    # the ceiling, not events alone -- but the sources are collected by
+    # kind.  Each commencement event is an independent source (two
+    # events with different known dates conflict).  DELAY_COMMENCEMENT /
+    # SET_EFFECTIVE_DATE operations instead follow the gate's documented
+    # latest-is-safe rule (commencement.py): only the single latest
+    # visible known ``new_effective_date`` among them counts, so
+    # sequential delays/sets never dispute each other -- while that one
+    # operation date can still dispute an event date.  Operations are
+    # filtered by the gate's own visibility rules (commencement type,
+    # pending, not invalid, not conflicted, strict ceiling cut on a
+    # known ``recorded_at``; an undated operation stays visible, as in
+    # the gate), so a source the gate ignores contributes nothing.
+    # Conflict only when the pooled distinct dates then exceed 1.
+    _known_commencement_dates = {
+        ev.commencement_date.value
+        for ev in commencements
+        if ev.target_id == target_id
+        and ev.recorded_at is not None
+        and not ev.unknown_date
+        and ev.commencement_date.knowledge is DateKnowledge.KNOWN
+        and ev.commencement_date.value is not None
+        and (known_at is None or ensure_utc(ev.recorded_at) <= known_at)
+    }
+    _known_operation_dates = [
+        op.new_effective_date.value
+        for op in operations
+        if op.target_id == target_id
+        and op.operation_type in COMMENCEMENT_TYPES
+        and op.execution_status == ExecutionStatus.PENDING
+        and op.validation_status != ValidationStatus.INVALID
+        and op.conflict_status not in {ConflictStatus.CONFLICTING_SOURCES, ConflictStatus.UNRESOLVED}
+        and op.new_effective_date is not None
+        and op.new_effective_date.knowledge is DateKnowledge.KNOWN
+        and op.new_effective_date.value is not None
+        and not (
+            known_at is not None
+            and op.recorded_at is not None
+            and ensure_utc(op.recorded_at) > known_at
+        )
+    ]
+    if _known_operation_dates:
+        _known_commencement_dates.add(max(_known_operation_dates))
+    if len(_known_commencement_dates) > 1:
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.CONFLICTING_SOURCES
+    return None
 
 
 def _version_transaction_key(v: ProvisionVersion | InstrumentVersion) -> tuple[datetime, str]:
@@ -653,21 +941,170 @@ def apply_version_corrections(
     """
 
     t = None if transaction_time is None else ensure_system_time(transaction_time)
+    by_id = {v.version_id: v for v in versions}
     corrected: dict[str, str] = {}
+    causally_invalid: set[str] = set()
     for v in versions:
         target = getattr(v, "correction_of_version_id", None)
         if target is None:
             continue
+        target_version = by_id.get(target)
+        if target_version is not None and v.transaction.recorded_at < target_version.transaction.recorded_at:
+            causally_invalid.add(v.version_id)
+            continue
         if not _known_at_or_open(v, t):
             continue
         corrected[target] = v.version_id
-    visible = [v for v in versions if v.version_id not in corrected]
+
+    def _correction_root(version) -> str:
+        seen: set[str] = set()
+        cur = version
+        while (
+            cur.correction_of_version_id is not None
+            and cur.correction_of_version_id in by_id
+            and cur.version_id not in seen
+        ):
+            seen.add(cur.version_id)
+            cur = by_id[cur.correction_of_version_id]
+        return cur.version_id
+
+    def _interval_contains(outer, inner) -> bool:
+        if outer.legal_interval.start != inner.legal_interval.start:
+            return False
+        outer_end = outer.legal_interval.end
+        inner_end = inner.legal_interval.end
+        if outer_end.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return True
+        if inner_end.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return False
+        return bool(
+            outer_end.value is not None
+            and inner_end.value is not None
+            and outer_end.value >= inner_end.value
+        )
+
+    # A predecessor overlay refreshed/derived at or after a direct correction
+    # for the same root covers that direct correction's segment.  Exclude the
+    # covered direct overlay so only the predecessor segment remains visible;
+    # parallel direct corrections (neither is a predecessor overlay) still both
+    # remain visible and are reported as conflicting by version_at.
+    superseded_by_predecessor: set[str] = set()
+    for predecessor in versions:
+        if predecessor.version_id in causally_invalid:
+            continue
+        if "-predecessor" not in predecessor.version_id:
+            continue
+        if getattr(predecessor, "correction_of_version_id", None) is None:
+            continue
+        if not _known_at_or_open(predecessor, t):
+            continue
+        for candidate in versions:
+            if candidate.version_id == predecessor.version_id:
+                continue
+            if candidate.version_id in causally_invalid:
+                continue
+            if getattr(candidate, "correction_of_version_id", None) is None:
+                continue
+            if not _known_at_or_open(candidate, t):
+                continue
+            if candidate.transaction.recorded_at > predecessor.transaction.recorded_at:
+                continue
+            if _correction_root(candidate) != _correction_root(predecessor):
+                continue
+            if _interval_contains(predecessor, candidate):
+                superseded_by_predecessor.add(candidate.version_id)
+
+    # Segment supersession: a known predecessor overlay representing a legal
+    # segment supersedes any earlier-recorded version wholly inside that
+    # segment (e.g. intermediate originals before a late commencement delay).
+    def _start_ordinal(v) -> int | None:
+        ld = v.legal_interval.start
+        if ld.knowledge in (DateKnowledge.BEFORE_RECORD, DateKnowledge.NOT_APPLICABLE):
+            return date.min.toordinal()
+        return ld.value.toordinal() if is_known(ld) and ld.value is not None else None
+
+    def _end_ordinal_exclusive(v) -> int | None:
+        ld = v.legal_interval.end
+        if ld.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return date.max.toordinal() + 1
+        if is_known(ld) and ld.value is not None:
+            return ld.value.toordinal() + (1 if v.legal_interval.end_inclusive else 0)
+        return None
+
+    for predecessor in versions:
+        if predecessor.version_id in causally_invalid:
+            continue
+        if "-predecessor" not in predecessor.version_id:
+            continue
+        if getattr(predecessor, "correction_of_version_id", None) is None:
+            continue
+        if not _known_at_or_open(predecessor, t):
+            continue
+        _p_start = _start_ordinal(predecessor)
+        _p_end = _end_ordinal_exclusive(predecessor)
+        if _p_start is None or _p_end is None:
+            continue
+        for candidate in versions:
+            if candidate.version_id == predecessor.version_id:
+                continue
+            if candidate.version_id in causally_invalid:
+                continue
+            if candidate.transaction.recorded_at > predecessor.transaction.recorded_at:
+                continue
+            _c_start = _start_ordinal(candidate)
+            _c_end = _end_ordinal_exclusive(candidate)
+            if _c_start is None or _c_end is None:
+                continue
+            if _c_start >= _p_start and _c_end <= _p_end:
+                superseded_by_predecessor.add(candidate.version_id)
+
+    visible = [
+        v for v in versions
+        if v.version_id not in corrected
+        and v.version_id not in causally_invalid
+        and v.version_id not in superseded_by_predecessor
+    ]
     visible.sort(key=_version_transaction_key)
     return tuple(visible), tuple(sorted(corrected))
 
 
 def _matches_legal(v: ProvisionVersion | InstrumentVersion, as_of: date) -> bool | None:
     return v.legal_interval.contains(as_of)
+
+
+def _has_conflicting_boundary(v: ProvisionVersion | InstrumentVersion) -> bool:
+    return (
+        v.legal_interval.start.knowledge == DateKnowledge.CONFLICTING
+        or v.legal_interval.end.knowledge == DateKnowledge.CONFLICTING
+    )
+
+
+def _legal_intervals_overlap(
+    a: ProvisionVersion | InstrumentVersion,
+    b: ProvisionVersion | InstrumentVersion,
+) -> bool:
+    def _start_ord(v) -> int | None:
+        ld = v.legal_interval.start
+        if ld.knowledge in (DateKnowledge.BEFORE_RECORD, DateKnowledge.NOT_APPLICABLE):
+            return date.min.toordinal()
+        if is_known(ld) and ld.value is not None:
+            return ld.value.toordinal()
+        return None
+
+    def _end_ord_exclusive(v) -> int | None:
+        ld = v.legal_interval.end
+        if ld.knowledge == DateKnowledge.NOT_APPLICABLE:
+            return date.max.toordinal() + 1
+        if is_known(ld) and ld.value is not None:
+            return ld.value.toordinal() + (1 if v.legal_interval.end_inclusive else 0)
+        return None
+
+    a_start, b_start = _start_ord(a), _start_ord(b)
+    a_end, b_end = _end_ord_exclusive(a), _end_ord_exclusive(b)
+    if None in {a_start, b_start, a_end, b_end}:
+        return True
+    assert a_start is not None and b_start is not None and a_end is not None and b_end is not None
+    return a_start < b_end and b_start < a_end
 
 
 def version_at(
@@ -678,6 +1115,10 @@ def version_at(
     axis: TemporalAxis = TemporalAxis.LEGAL_VALID_TIME,
     query: TemporalQuery | None = None,
     identifier: str | None = None,
+    known_evidence_ids: Iterable[str] | None = None,
+    operations: Sequence[AmendmentOperation] = (),
+    commencements: Sequence[CommencementEvent] = (),
+    fulfillments: Sequence[ConditionFulfillment] = (),
 ) -> VersionSelection:
     """Select a version at explicit legal time AND system time.
 
@@ -696,12 +1137,33 @@ def version_at(
       ``UncertaintyStatus.CONFLICTING_SOURCES``; a deterministic winner is
       still returned but never silently.
     * ``identifier`` optionally restricts to one provision/instrument id.
+    * ``operations`` are amendment operations known to the caller for the
+      same records. They are used only to refuse an EXACT claim when an
+      operation with unknown recorded time may legally precede the selected
+      version. Omitting them asserts that the caller has no operation
+      context; the selector cannot then detect that gap. Unlike
+      ``known_evidence_ids``, ``None`` is rejected: omission is already an
+      assertion (``()``), and ``None`` would assert on the caller's behalf.
+      ``operations`` should be the *effective* (post-correction) set; a
+      commencement op on the same target whose gate is conditional/
+      conflicting/unknown at ``transaction_time`` refuses EXACT
+      (``UNRESOLVED_AMENDMENT``); ``t`` is already normalized, ``None`` = no filter.
+    * ``commencements`` are commencement events known to the caller for the
+      same records, judged by the same gate: an event with unknown recorded
+      time, or recorded after ``transaction_time``, refuses EXACT;
+      ``None`` is rejected (pass ``commencements=()`` for no event context).
+    * ``fulfillments`` are condition-fulfillment records known to the caller,
+      judged by the same gate: only a record proving a conditioned event
+      fulfilled by ``transaction_time`` lets that event grant EXACT; the
+      free-text condition alone never does.
     """
 
     if query is not None:
         legal_date = query.legal_date
         transaction_time = query.transaction_time
         axis = query.axis
+    _require_operations(operations)
+    _require_commencements(commencements)
 
     seq: list[ProvisionVersion | InstrumentVersion] = list(versions)
     if identifier is not None:
@@ -717,6 +1179,30 @@ def version_at(
             "axis=SYSTEM_TRANSACTION_TIME requires explicit transaction_time"
         )
 
+    # STEP13 increment 1: computed once, shared by every return below.
+    _known_at_ceiling = t
+    _operations_after_ceiling = (
+        sum(
+            1
+            for _op in operations
+            if _op.recorded_at is not None and ensure_utc(_op.recorded_at) > t
+        )
+        if t is not None
+        else 0
+    )
+    # The event half of the same cut, scoped to the identifier under
+    # selection (``None`` has no target, so there is nothing to scope to).
+    _commencement_events_after_ceiling = (
+        commencement_events_after_ceiling(identifier, commencements, t)
+        if identifier is not None
+        else 0
+    )
+    _condition_fulfillments_after_ceiling = (
+        condition_fulfillments_after_ceiling(identifier, commencements, fulfillments, t)
+        if identifier is not None
+        else 0
+    )
+
     # Resolve explicit legal time.
     legal_unknown = False
     as_of: date | None = None
@@ -731,6 +1217,7 @@ def version_at(
         as_of = legal_date
 
     # Correction-aware filtering on system time.
+    _pre_correction_by_id = {v.version_id: v for v in seq}
     seq, corrected_excluded = apply_version_corrections(seq, t)
 
     # System-time filtering.
@@ -752,6 +1239,10 @@ def version_at(
             evidence_ids=evidence_ids,
             source_id=None,
             reason="legal date is unknown; cannot decide which version is in force",
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     unknown_candidates: list[ProvisionVersion | InstrumentVersion] = []
@@ -777,9 +1268,14 @@ def version_at(
         unknown_candidates.sort(key=_version_transaction_key)
 
     if not matches:
+        _conflict_status = ConflictStatus.NONE
         if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
             uncertainty = UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE
             reason = "no version recorded at explicit system time"
+        elif unknown_candidates and any(_has_conflicting_boundary(v) for v in unknown_candidates):
+            uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+            _conflict_status = ConflictStatus.CONFLICTING_SOURCES
+            reason = "legal boundary is conflicting; no version can be selected safely"
         elif unknown_candidates:
             uncertainty = UncertaintyStatus.UNKNOWN_EFFECTIVE_DATE
             reason = "no definite in-force version; some versions have unknown legal dates"
@@ -792,7 +1288,7 @@ def version_at(
         return VersionSelection(
             version=None,
             uncertainty=uncertainty,
-            conflict_status=ConflictStatus.NONE,
+            conflict_status=_conflict_status,
             legal_date=as_of,
             transaction_time=t,
             axis=axis,
@@ -802,33 +1298,68 @@ def version_at(
             evidence_ids=evidence_ids,
             source_id=None,
             reason=reason,
+            known_at_ceiling=_known_at_ceiling,
+            operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
-        # Collapse to the latest-recorded version per target, then pick the
-        # deterministic winner across targets.
-        latest: dict[str, ProvisionVersion | InstrumentVersion] = {}
+        # Collapse to the latest-recorded version(s) per target.  Keeping ties
+        # lets conflict detection below decide; a pure recorded chain for one
+        # target has a single latest version and is not a legal conflict.
         per_target: dict[str, list[ProvisionVersion | InstrumentVersion]] = {}
         for v in matches:
-            key = _version_target_id(v)
-            per_target.setdefault(key, []).append(v)
-            cur = latest.get(key)
-            if cur is None or _version_transaction_key(v) > _version_transaction_key(cur):
-                latest[key] = v
-        candidates_out = sorted(latest.values(), key=_version_transaction_key)
-        winner = candidates_out[-1]
+            per_target.setdefault(_version_target_id(v), []).append(v)
+        candidates_out: list[ProvisionVersion | InstrumentVersion] = []
+        for _key in sorted(per_target):
+            _target_versions = per_target[_key]
+            _max_recorded = max(v.transaction.recorded_at for v in _target_versions)
+            _recorded_tied = [
+                v for v in _target_versions if v.transaction.recorded_at == _max_recorded
+            ]
+            candidates_out.extend(_recorded_tied)
+        candidates_out = sorted(candidates_out, key=_version_transaction_key)
+
+        def _system_winner_key(v) -> tuple[datetime, int, str]:
+            start_ord = (
+                v.legal_interval.start.value.toordinal()
+                if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
+                else -1
+            )
+            return (v.transaction.recorded_at, start_ord, v.version_id)
+
+        winner = max(candidates_out, key=_system_winner_key)
     else:
         per_target = {}
         for v in matches:
             per_target.setdefault(_version_target_id(v), []).append(v)
         candidates_out = list(matches)
-        winner = matches[-1]  # latest recorded system time, then version id
+        _max_recorded_legal = max(v.transaction.recorded_at for v in matches)
+        _top_recorded = [
+            v for v in matches if v.transaction.recorded_at == _max_recorded_legal
+        ]
+        _known_starts_legal = [
+            v.legal_interval.start.value
+            for v in _top_recorded
+            if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
+        ]
+        if _known_starts_legal:
+            _max_start_legal = max(_known_starts_legal)
+            _top_recorded = [
+                v for v in _top_recorded
+                if v.legal_interval.start.value == _max_start_legal
+            ]
+        winner = sorted(_top_recorded, key=_version_transaction_key)[-1]
 
     # Conflict detection *within a single target*, never across provisions.
     conflict_status = ConflictStatus.NONE
     uncertainty = UncertaintyStatus.EXACT
     winner_target = _version_target_id(winner)
-    same_target = [v for v in per_target.get(winner_target, [])]
+    if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
+        same_target = [v for v in candidates_out if _version_target_id(v) == winner_target]
+    else:
+        same_target = [v for v in per_target.get(winner_target, [])]
     if len(same_target) > 1:
         texts = {_normalized_of(v) for v in same_target}
         intervals = {
@@ -842,11 +1373,100 @@ def version_at(
         }
         # Overlapping in-force versions with different text/intervals conflict.
         # A pure system-time supersession chain on one interval does not.
-        if len(texts) > 1 or len(intervals) > 1:
+        if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
+            _system_conflict = any(
+                _normalized_of(a) != _normalized_of(b) and _legal_intervals_overlap(a, b)
+                for _i, a in enumerate(same_target)
+                for b in same_target[_i + 1:]
+            )
+            if _system_conflict:
+                conflict_status = ConflictStatus.CONFLICTING_SOURCES
+                uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+        elif len(texts) > 1 or len(intervals) > 1:
             conflict_status = ConflictStatus.CONFLICTING_SOURCES
             uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+    if uncertainty == UncertaintyStatus.EXACT and any(
+        _has_conflicting_boundary(v) for v in unknown_candidates
+    ):
+        conflict_status = ConflictStatus.CONFLICTING_SOURCES
+        uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
+    # TASK_003B C2/F8: a downstream version derived from a predecessor that a
+    # known correction supersedes is not fully reconstructable from the
+    # corrected predecessor, even though the downstream version itself is the
+    # latest legal candidate.
+    if uncertainty == UncertaintyStatus.EXACT and corrected_excluded:
+        _same_target_versions = [
+            v for v in _pre_correction_by_id.values()
+            if _version_target_id(v) == _version_target_id(winner)
+        ]
+        _current_start = winner.legal_interval.start
+        _seen_starts: set[LegalDate] = set()
+        while _current_start not in _seen_starts:
+            _seen_starts.add(_current_start)
+            _predecessors = [
+                v for v in _same_target_versions
+                if v.legal_interval.end == _current_start
+            ]
+            if not _predecessors:
+                break
+            if any(v.version_id in corrected_excluded for v in _predecessors):
+                uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
+                break
+            _current_start = sorted(_predecessors, key=lambda v: v.version_id)[0].legal_interval.start
     if uncertainty == UncertaintyStatus.EXACT and unknown_candidates:
         uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
+
+    # H5: never let version_id string order silently choose between different
+    # texts recorded at the same system time.  The conflict remains visible in
+    # candidates, but no winner is asserted.
+    if conflict_status == ConflictStatus.CONFLICTING_SOURCES and same_target:
+        _max_recorded_at = max(v.transaction.recorded_at for v in same_target)
+        _recorded_tied = [
+            v for v in same_target if v.transaction.recorded_at == _max_recorded_at
+        ]
+        _known_starts_for_tie = [
+            v.legal_interval.start.value
+            for v in _recorded_tied
+            if is_known(v.legal_interval.start) and v.legal_interval.start.value is not None
+        ]
+        if _known_starts_for_tie:
+            _max_start_for_tie = max(_known_starts_for_tie)
+            _recorded_tied = [
+                v for v in _recorded_tied
+                if v.legal_interval.start.value == _max_start_for_tie
+            ]
+        _tied_texts = {_normalized_of(v) for v in _recorded_tied}
+        if len(_tied_texts) > 1:
+            winner = None  # type: ignore[assignment]
+        elif _recorded_tied:
+            winner = sorted(_recorded_tied, key=_version_transaction_key)[-1]
+
+    if (
+        winner is not None
+        and uncertainty == UncertaintyStatus.EXACT
+        and known_evidence_ids is not None
+    ):
+        _known_evidence = set(known_evidence_ids)
+        if any(eid not in _known_evidence for eid in winner.evidence_ids):
+            uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
+
+    if (
+        winner is not None
+        and uncertainty == UncertaintyStatus.EXACT
+        and _legacy_operation_precedes(operations, _version_target_id(winner), as_of)
+    ):
+        # A legacy operation (recorded_at is None) may precede this version
+        # legally; an EXACT claim would hide that. Same predicate as the query engine.
+        uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
+
+    if winner is not None and uncertainty == UncertaintyStatus.EXACT:
+        _gate_uncertainty = commencement_uncertainty(
+            _version_target_id(winner), operations, commencements, known_at=t, fulfillments=fulfillments
+        )
+        if _gate_uncertainty is not None:
+            uncertainty, _gate_conflict = _gate_uncertainty
+            if _gate_conflict is not ConflictStatus.NONE:
+                conflict_status = _gate_conflict
 
     return VersionSelection(
         version=winner,
@@ -859,8 +1479,12 @@ def version_at(
         unknown_candidates=tuple(unknown_candidates),
         corrected_excluded=corrected_excluded,
         evidence_ids=tuple(sorted({e for v in candidates_out for e in v.evidence_ids})),
-        source_id=winner.source_id,
+        source_id=winner.source_id if winner is not None else None,
         reason="ok" if uncertainty == UncertaintyStatus.EXACT else uncertainty.value,
+        known_at_ceiling=_known_at_ceiling,
+        operations_after_ceiling=_operations_after_ceiling,
+        commencement_events_after_ceiling=_commencement_events_after_ceiling,
+        condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
     )
 
 
@@ -1127,3 +1751,75 @@ def normalize_text(text: str | None) -> str:
     normalized = unicodedata.normalize("NFC", text)
     # collapse all whitespace runs to a single space
     return " ".join(normalized.strip(_WHITESPACE).split())
+
+
+# ---------------------------------------------------------------------------
+# Shared ordering/evidence helpers moved verbatim from amendments in STEP08
+# and shared by ordering, replay and correction resolution.
+# ---------------------------------------------------------------------------
+
+
+def effective_order_date(op: AmendmentOperation) -> LegalDate:
+    """Legal date used for ordering an operation.
+
+    Operations order by their own ``effective_date`` (when they commence).
+    ``RETROACTIVE_EFFECT`` additionally applies its effect from a retroactive
+    ``new_effective_date`` (used for the created version's legal start), but
+    the op itself still orders by its own ``effective_date``.  Unknown dates
+    never sort as if known.
+    """
+
+    return op.effective_date
+
+
+def operation_sort_key(op: AmendmentOperation) -> tuple:
+    """Total deterministic ordering key."""
+
+    d = effective_order_date(op)
+    if is_known(d) and d.value is not None:
+        ord_value = d.value.toordinal()
+        known_rank = 0
+    else:
+        ord_value = 0
+        known_rank = 1  # unknown dates last; they are not applied anyway
+    return (
+        known_rank,
+        ord_value,
+        op.legal_order,
+        op.source_amendment_id,
+        op.operation_id,
+        op.operation_type.value,
+        op.target_id,
+    )
+
+
+def _operation_recorded_at(op: AmendmentOperation, fallback: datetime) -> datetime:
+    recorded = getattr(op, "recorded_at", None)
+    if recorded is not None:
+        return ensure_system_time(recorded, "operation.recorded_at")
+    return fallback
+
+
+def _operation_dedup_key(op: AmendmentOperation) -> tuple:
+    """Total, input-order-independent key for duplicate operation ids."""
+
+    payload_items = tuple(sorted((op.payload or {}).items()))
+    try:
+        normalized = replace(op, payload=dict(payload_items))
+        content_key = repr(dataclasses.astuple(normalized))
+    except Exception:
+        content_key = repr(payload_items)
+    return (
+        operation_sort_key(op),
+        _operation_recorded_at(op, REPLAY_EPOCH),
+        content_key,
+    )
+
+
+def _op_evidence(op: AmendmentOperation) -> tuple[str, ...]:
+    ids: list[str] = []
+    if op.evidence_id:
+        ids.append(op.evidence_id)
+    ids.extend(op.evidence_ids)
+    # deterministic, de-duplicated, preserve no order assumptions
+    return tuple(sorted(set(ids)))

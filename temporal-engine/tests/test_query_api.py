@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 from temporal_engine.api import API_VERSION, AllowAllAuthorizationExtension, ApiService, AuthContext, Page, openapi_document
@@ -69,6 +70,36 @@ class QueryApiTests(unittest.TestCase):
         comparison = self.engine.compare("p1", "2021-01-01", "2023-01-01")
         self.assertTrue(comparison.text_changed)
         self.assertIn("revised", comparison.original_text_b or "")
+
+    def test_missing_registry_evidence_is_not_exact(self) -> None:
+        missing_evidence_version = replace(self.v1, evidence_ids=("missing-evidence",))
+        engine = TemporalQueryEngine(
+            versions=[missing_evidence_version],
+            evidence={"synthetic-evidence": self.evidence},
+        )
+        result = engine.retrieve_provision_as_of("p1", "2021-01-01")
+        self.assertEqual(result.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
+
+    def test_legacy_unknown_recorded_operation_downgrades_query(self) -> None:
+        from temporal_engine.domain import AmendmentOperation, AmendmentOperationType, ValidationStatus
+
+        legacy_op = AmendmentOperation(
+            operation_id="legacy", operation_type=AmendmentOperationType.REPLACE_TEXT, target_id="p1",
+            source_amendment_id="synthetic-amendment", evidence_id="synthetic-evidence",
+            effective_date=LegalDate.known(date(2021, 1, 1)), original_text_reference="synthetic",
+            resulting_text_reference="synthetic", old_text="original", new_text="v1",
+            validation_status=ValidationStatus.VALID, evidence_ids=("synthetic-evidence",),
+        )
+        engine = TemporalQueryEngine(
+            versions=[self.v2], operations=[legacy_op], evidence={"synthetic-evidence": self.evidence}
+        )
+        result = engine.retrieve_provision_as_of("p1", "2023-01-01")
+        self.assertNotEqual(result.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_explicitly_empty_evidence_registry_is_not_exact(self) -> None:
+        engine = TemporalQueryEngine(versions=[self.v1], evidence={})
+        result = engine.retrieve_provision_as_of("p1", "2021-01-01")
+        self.assertEqual(result.uncertainty, UncertaintyStatus.INSUFFICIENT_EVIDENCE)
 
     def test_unknown_propagates(self) -> None:
         result = self.engine.retrieve_provision_as_of("missing", "2024-01-01")
