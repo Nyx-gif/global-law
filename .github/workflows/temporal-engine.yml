@@ -7,7 +7,7 @@ on:
   pull_request:
     branches: [main, work/temporal-engine-foundation]
   push:
-    branches: [work/temporal-engine-foundation]
+    branches: [main, work/temporal-engine-foundation]
   workflow_dispatch:
 
 permissions:
