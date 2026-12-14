@@ -25,6 +25,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: false
+          # Test the PR's own head tree, not the merge of head into base: with the default
+          # ref, actions/checkout follows the merge ref, so a green run attributes a merged
+          # result to the head SHA. `|| github.sha` keeps push and workflow_dispatch runs on
+          # the pushed/selected commit, where there is no pull_request payload.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
