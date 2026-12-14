@@ -1,13 +1,13 @@
-# OD-MODEL — External AI model providers (owner-approved 2026-12-01)
+# OD-MODEL — External AI model providers (recorded as owner-approved 2026-12-01; no verbatim owner text on file)
 
 ## Decision
-Owner approves **external AI model providers as an allowed architectural
+The owner's recorded approval covers **external AI model providers as an allowed architectural
 capability.** Recorded append-only in `TASK_003/OWNER_DECISIONS_RECORDED.md`
-(OD-MODEL, 2026-12-01).
+(OD-MODEL, 2026-12-01), with the attribution qualified as the Provenance section below states: the instrument is the `TASK 003-A Final Closure master execution prompt` stated to carry his approval, not a verbatim record of his words. The permission and the prohibitions that follow are unchanged.
 
 ## Provenance (added 2026-12-15)
 
-The heading of this file says "owner-approved 2026-12-01". The instrument behind that date is the `TASK 003-A Final Closure master execution prompt`, stated to carry his approval. It is not a verbatim record of his words, and no channel or time is on file for it. The decision below is unchanged and stays in force as a restriction on what the engine may do; what this note withdraws is only the claim that the file quotes him. See the provenance section in `TASK_003/OWNER_DECISIONS_RECORDED.md`.
+The heading of this file says "recorded as owner-approved 2026-12-01; no verbatim owner text on file". The instrument behind that date is the `TASK 003-A Final Closure master execution prompt`, stated to carry his approval. It is not a verbatim record of his words, and no channel or time is on file for it. The decision below is unchanged and stays in force as a restriction on what the engine may do; what this note withdraws is only the claim that the file quotes him. See the provenance section in `TASK_003/OWNER_DECISIONS_RECORDED.md`.
 
 ## Requirements (all honored / reconciled; no provider added)
 1. External providers supported through **controlled provider interfaces +
