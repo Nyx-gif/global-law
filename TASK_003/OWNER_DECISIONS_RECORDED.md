@@ -9,6 +9,14 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: official rec
 - This closes the **decision** half of `OWNER_DATA_AND_EVIDENCE_GATE`. The **evidence** half stays open: real data (`OWNER_DATA_REQUIREMENTS.md`), per-source rights documents, human/legal review.
 - `PROJECT_STAGE=OWNER_DATA_AND_EVIDENCE_GATE`. `PROJECT_STATUS=OWNER_DECISIONS_RECORDED_WAITING_FOR_DATA_RIGHTS_AND_REVIEW`.
 
+## Provenance of this record (added 2026-12-15)
+
+What this file cites as the source of the twelve decisions is not the owner's words. The source recorded at Evidence, and in both append-only clarifications, is the `TASK 003-A Final Closure master execution prompt`, stated to carry his approval of 2026-12-01. A prompt he approved is not the same instrument as a decision he took: the prompt is a document we wrote, and his approval of it is itself recorded here only by our assertion.
+
+No verbatim owner text, channel or time is on file for any of the twelve. This record therefore states his choices without his words.
+
+The twelve remain in force exactly as written. Every one of them is a restriction - no real data, no production, no rights claim, no legal output - and the force of a restriction does not depend on who is credited with it. What is withdrawn is only the claim to quote him. If his dated words for 2026-12-01 are produced, they are added here verbatim with channel and time, and nothing else changes.
+
 ## The 12 recorded decisions
 
 | # | Category | Decision recorded (recommended default adopted) | Effect |
@@ -41,7 +49,7 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: official rec
 
 ## Evidence
 
-- Conversation record, 2026-12-01: owner selected "adopt all 12 recommendations" for the decision question covering the 12-category table.
+- Conversation record, 2026-12-01: owner selected "adopt all 12 recommendations" for the decision question covering the 12-category table. **This describes his selection; it is not his words, and the instrument cited is our execution prompt rather than a verbatim record. See the provenance section above.**
 - Recommendation basis: `OWNER_DECISIONS_BATCH.md` recommended defaults; `TASK_002/BUILD_VS_REUSE_ANALYSIS.md`; `TASK_003/REUSE_AND_BUILD_DECISIONS.md`.
 - Confidence: the *record* is `VERIFIED`; the recommendations were `ASSUMED` until this record, and are owner-approved as of 2026-12-01.
 
@@ -54,7 +62,7 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: official rec
 
 ### OD-RIGHTS — Owner clarification: official public sources, evidence submission, prohibition and reassessment
 
-Source: TASK 003-A Final Closure master execution prompt, owner-approved 2026-12-01. **Historical note:** recorded `OD-RIGHTS` row 2 says "`REUSE_PROHIBITED` cannot be overridden" and `OD-RIGHTS-008` says it cannot be overridden; this clarifies scope. It does **not** mean `REUSE_PROHIBITED` can be bypassed.
+Source: TASK 003-A Final Closure master execution prompt, stated to carry the owner's approval of 2026-12-01. The prompt is our document, not his words; see the provenance section above. **Historical note:** recorded `OD-RIGHTS` row 2 says "`REUSE_PROHIBITED` cannot be overridden" and `OD-RIGHTS-008` says it cannot be overridden; this clarifies scope. It does **not** mean `REUSE_PROHIBITED` can be bypassed.
 
 Owner-confirmed:
 
@@ -79,7 +87,7 @@ Implementation distinction: not a blanket licence for every source; not classify
 
 ### OD-MODEL — Owner approval: external AI model providers
 
-Source: TASK 003-A Final Closure master execution prompt, owner-approved 2026-12-01.
+Source: TASK 003-A Final Closure master execution prompt, stated to carry the owner's approval of 2026-12-01. The prompt is our document, not his words; see the provenance section above.
 
 Owner approves **external AI model providers as an allowed architectural capability.** Recorded as owner-approved direction.
 

@@ -3,7 +3,7 @@
 Phase 03 deliverable of TASK 003-A. Every decision ID in
 `TASK_003/OWNER_DECISIONS_BATCH.md` (73 unique codes) maps to what this branch
 implements, the evidence, and the action label. All 12 categories were adopted
-by the owner on 2026-12-01 (`TASK_003/OWNER_DECISIONS_RECORDED.md`).
+by the owner on 2026-12-01 (`TASK_003/OWNER_DECISIONS_RECORDED.md`), a record whose cited source is an execution prompt stated to carry his approval rather than his own words; no verbatim owner text, channel or time is on file.
 
 Labels: `IMPLEMENTED`, `IMPLEMENTED_WITH_CONDITIONS`, `DEFERRED_TO_OWNER`,
 `BLOCKED_BY_EXTERNAL_DATA`, `BLOCKED_BY_LEGAL_RIGHTS`,
