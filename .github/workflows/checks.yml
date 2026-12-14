@@ -17,6 +17,11 @@ jobs:
         with:
           fetch-depth: 0  # the dates and the pin history are read from the whole history
           submodules: false
+          # Test the PR's own head tree, not the merge of head into base: with the default
+          # ref, actions/checkout follows the merge ref, so a green run attributes a merged
+          # result to the head SHA. `|| github.sha` keeps push and workflow_dispatch runs on
+          # the pushed/selected commit, where there is no pull_request payload.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
