@@ -50,6 +50,18 @@ class CommencementStatus(str, Enum):
     NOT_APPLICABLE = "NOT_APPLICABLE"
 
 
+# Gate verdicts that come with a date at which text may be applied: a settled
+# commencement, and a disputed one whose latest safe date still places text.
+# A consumer that places text uses the date in both verdicts; a consumer that
+# reports certainty treats only KNOWN_COMMENCED as settled.
+GATE_DATE_STATUSES = frozenset(
+    {
+        CommencementStatus.KNOWN_COMMENCED,
+        CommencementStatus.CONFLICTING,
+    }
+)
+
+
 def legal_date_kind(d: LegalDate) -> CommencementStatus:
     if d.knowledge == DateKnowledge.KNOWN and d.value is not None:
         return CommencementStatus.KNOWN_COMMENCED
@@ -139,10 +151,23 @@ def commencement_gate(
     fails closed (returned status, no date); with several known delay/set
     dates the latest is the safe gate.
 
+    Distinct known dates pooled across the visible sources -- each event
+    counted separately, SET/DELAY operations contributing only their single
+    latest known ``new_effective_date`` -- are a dispute, exactly as in
+    ``commencement_of``: the gate returns ``CONFLICTING``, not a claim that
+    the commencement is settled, together with the latest safe date.  The
+    status says the sources disagree; the date says where text is applied
+    until an authorized reviewer resolves the disagreement.  A consumer that
+    reports certainty must treat ``CONFLICTING`` as refusing it; a consumer
+    that places text may use the returned date, which is why the date is
+    carried rather than dropped.  A source-level conflicting/conditional/
+    unknown date still returns its status with no date at all.
+
     The gate never returns ``KNOWN_WITH_UNKNOWN_COMMENCEMENT``.
     """
 
-    known_dates: list[LegalDate] = []
+    event_known_dates: list[LegalDate] = []
+    operation_known_dates: list[LegalDate] = []
     known_recorded: list[datetime] = []
     bad_status: CommencementStatus | None = None
     bad_rank = {
@@ -154,7 +179,7 @@ def commencement_gate(
         commencements, fulfillments, known_at
     )
 
-    def _consider(d: LegalDate | None) -> None:
+    def _consider(d: LegalDate | None, known: list[LegalDate]) -> None:
         nonlocal bad_status
         kind = (
             CommencementStatus.UNKNOWN_COMMENCEMENT
@@ -163,7 +188,7 @@ def commencement_gate(
         )
         if kind == CommencementStatus.KNOWN_COMMENCED:
             assert d is not None
-            known_dates.append(d)
+            known.append(d)
             return
         # Conflicting dominates conditional, which dominates unknown.  The rank
         # must also apply to `None` (unknown system time), or event order would
@@ -196,21 +221,24 @@ def commencement_gate(
                 and legal_date_kind(ev.commencement_date)
                 == CommencementStatus.CONFLICTING
             ):
-                _consider(ev.commencement_date)
+                _consider(ev.commencement_date, event_known_dates)
             _consider(
                 LegalDate(
                     value=None,
                     precision=DatePrecision.UNKNOWN,
                     knowledge=DateKnowledge.CONDITIONAL,
                     uncertainty=ev.condition,
-                )
+                ),
+                event_known_dates,
             )
             continue
         # 3. Unknown system time is a gap; a verified condition does not fix it.
         if ev_recorded is None:
-            _consider(None)
+            _consider(None, event_known_dates)
             continue
-        _consider(None if ev.unknown_date else ev.commencement_date)
+        _consider(
+            None if ev.unknown_date else ev.commencement_date, event_known_dates
+        )
     for op in operations:
         if op.target_id != target_id or op.operation_type not in COMMENCEMENT_TYPES:
             continue
@@ -225,13 +253,42 @@ def commencement_gate(
             continue
         if op_recorded is not None:
             known_recorded.append(ensure_utc(op_recorded))
-        _consider(op.new_effective_date)
+        _consider(op.new_effective_date, operation_known_dates)
 
     if bad_status is not None:
         return bad_status, None, (max(known_recorded) if known_recorded else None)
-    if known_dates:
-        chosen = max(known_dates, key=lambda d: d.value or date.min)
-        return CommencementStatus.KNOWN_COMMENCED, chosen, (max(known_recorded) if known_recorded else None)
+    # Pool the known dates the way ``commencement_of`` pools them: each
+    # commencement event counts on its own, while SET/DELAY operations
+    # contribute only their single latest known date, so sequential delays
+    # never dispute each other but one operation date can dispute an event
+    # date.  More than one distinct date is a dispute: report it as
+    # ``CONFLICTING`` and carry the latest safe date rather than claiming the
+    # commencement is settled.  The verdict and the date are both needed -- a
+    # status-only conflict would make callers drop text that must still apply
+    # at the latest safe date, which is a worse error than the one this fixes.
+    _valued_operation_dates = [
+        d for d in operation_known_dates if d.value is not None
+    ]
+    pooled_known_dates = list(event_known_dates)
+    if _valued_operation_dates:
+        pooled_known_dates.append(
+            max(_valued_operation_dates, key=lambda d: d.value)
+        )
+    elif operation_known_dates:
+        pooled_known_dates.extend(operation_known_dates)
+    _recorded_at = max(known_recorded) if known_recorded else None
+    if len({d.value for d in pooled_known_dates if d.value is not None}) > 1:
+        return (
+            CommencementStatus.CONFLICTING,
+            max(pooled_known_dates, key=lambda d: d.value or date.min),
+            _recorded_at,
+        )
+    if pooled_known_dates:
+        return (
+            CommencementStatus.KNOWN_COMMENCED,
+            max(pooled_known_dates, key=lambda d: d.value or date.min),
+            _recorded_at,
+        )
     return None, None, None
 
 
