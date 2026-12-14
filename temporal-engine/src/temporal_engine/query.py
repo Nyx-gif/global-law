@@ -21,7 +21,7 @@ from .domain import (
     ProvisionVersion,
     UncertaintyStatus, CommencementEvent, ConditionFulfillment,
 )
-from .temporal import VersionSelection, _legacy_operation_precedes, _require_operations, compare_versions, is_known, provision_at, commencement_uncertainty, ensure_system_time, _require_commencements, _require_commencement_sources, _require_condition_fulfillment_sources
+from .temporal import VersionSelection, _legacy_operation_precedes, _require_operations, compare_versions, is_known, provision_at, commencement_uncertainty, ensure_system_time, _require_commencements, _require_commencement_sources, _require_condition_fulfillment_sources, commencement_events_after_ceiling, condition_fulfillments_after_ceiling  # the two counters live in .commencement and are re-exported here
 
 REPEAL_OPERATIONS = {AmendmentOperationType.REPEAL_PROVISION, AmendmentOperationType.REPEAL_INSTRUMENT}
 
@@ -42,7 +42,7 @@ class QueryResult:
     reason: str
     candidates: tuple[ProvisionVersion, ...] = ()
     unknown_candidates: tuple[ProvisionVersion, ...] = ()
-    repealed: bool = False; known_at_ceiling: datetime | None = None; operations_after_ceiling: int = 0
+    repealed: bool = False; known_at_ceiling: datetime | None = None; operations_after_ceiling: int = 0; commencement_events_after_ceiling: int = 0; condition_fulfillments_after_ceiling: int = 0
 
     @property
     def has_provenance(self) -> bool:
@@ -96,7 +96,7 @@ class TemporalQueryEngine:
 
     def retrieve_provision_as_of(self, provision_id: str, legal_date: date | str, transaction_time: datetime | None = None) -> QueryResult:
         """Get provision at legal date, optionally as known at transaction time."""
-        selection = provision_at(self.versions, provision_id, _coerce_date(legal_date), transaction_time)
+        selection = provision_at(self.versions, provision_id, _coerce_date(legal_date), transaction_time, commencements=self.commencements, fulfillments=self.fulfillments)
         return self._from_selection(provision_id, selection, transaction_time)
 
     def retrieve_bitemporal(self, provision_id: str, legal_date: date | str, transaction_time: datetime, **kwargs: object) -> QueryResult:
@@ -248,6 +248,31 @@ class TemporalQueryEngine:
                 1 for _op in self.operations
                 if _op.recorded_at is not None and _op.recorded_at > _known_at_ceiling
             )
+        # PR #3 review item 1: the event counters, on the same ceiling and the
+        # same strict cut as the operations counter, so the door shows what the
+        # ceiling cut instead of a bare EXACT.  Inherited from the selection
+        # when the selector had the event context; otherwise recomputed here
+        # from this engine's own sources.  A storage-backed engine has no
+        # in-memory event context (storage is the one authority, and its fetch
+        # pushes the cutoff into SQL), so both counts stay 0 there: this field
+        # reports records the door could see were cut, and a cutoff-pushed
+        # fetch cannot see them.  Pinned in
+        # tests/test_step13_cutoff_parity.py, Step13QueryDoorEventCounters.
+        _commencement_events_after_ceiling = getattr(
+            selection, "commencement_events_after_ceiling", 0
+        )
+        _condition_fulfillments_after_ceiling = getattr(
+            selection, "condition_fulfillments_after_ceiling", 0
+        )
+        if _known_at_ceiling is not None and not (
+            _commencement_events_after_ceiling or _condition_fulfillments_after_ceiling
+        ):
+            _commencement_events_after_ceiling = commencement_events_after_ceiling(
+                provision_id, self.commencements, _known_at_ceiling
+            )
+            _condition_fulfillments_after_ceiling = condition_fulfillments_after_ceiling(
+                provision_id, self.commencements, self.fulfillments, _known_at_ceiling
+            )
         return QueryResult(
             provision_id=provision_id,
             legal_date=selection.legal_date,
@@ -266,6 +291,8 @@ class TemporalQueryEngine:
             repealed=bool(version.repealed) if version else False,
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
 
