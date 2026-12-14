@@ -1,0 +1,8 @@
+STEP13 test evidence (run by lead on committed head 43f5135b9040bc7a158b2a64f8dbb30868957c5a; the only uncommitted change at run time is this evidence file itself — no code changed after this run)
+command: cd global-law && PYTHONPATH=temporal-engine/src python3 -m unittest discover -s temporal-engine/tests
+----------------------------------------------------------------------
+Ran 674 tests in 1.766s
+
+OK
+EXIT=0
+golden sha256: 4865a153f4418ea8266bbae60366bb3183e3cade95985d8cae2f32c9b3dab7fb  temporal-engine/tests/fixtures/step08_replay_golden.json

@@ -1,0 +1,1927 @@
+{
+ "before_record_effective": {
+  "applications": [
+   [
+    "br",
+    "NOT_APPLIED_UNKNOWN_DATE",
+    "NONE",
+    null,
+    "BEFORE_RECORD",
+    "UNKNOWN",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "br"
+   ],
+   "relations": [],
+   "spans": [
+    [
+     "br",
+     null,
+     null,
+     "BEFORE_RECORD"
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "br",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNKNOWN_EFFECTIVE_DATE",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "conditional_event": {
+  "applications": [
+   [
+    "text",
+    "UNRESOLVED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "text"
+   ],
+   "relations": [],
+   "spans": [
+    [
+     "text",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "text",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNRESOLVED_AMENDMENT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "conflicting_event": {
+  "applications": [
+   [
+    "text",
+    "UNRESOLVED",
+    "CONFLICTING_SOURCES",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "text"
+   ],
+   "relations": [],
+   "spans": [
+    [
+     "text",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "text",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNRESOLVED_AMENDMENT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "correction_chain": {
+  "applications": [
+   [
+    "a1",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "c1",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "a1",
+    "c1"
+   ],
+   "relations": [
+    [
+     "a1",
+     "c1",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "a1",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ],
+    [
+     "c1",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1-corrected",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [
+    [
+     "c1",
+     "a1",
+     [
+      "new_text"
+     ],
+     {
+      "new_text": "v1"
+     },
+     {
+      "new_text": "v1-corrected"
+     },
+     [
+      "c1"
+     ],
+     "APPLIED"
+    ]
+   ],
+   "effective": [
+    [
+     "a1",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "EXACT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2021-01-01"
+   ],
+   [
+    "p1@a1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1",
+    "2021-01-01",
+    null
+   ],
+   [
+    "p1@c1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1-corrected",
+    "2021-01-01",
+    null
+   ]
+  ]
+ },
+ "delay_late_recorded_cutoff": {
+  "applications": [
+   [
+    "delay",
+    "PENDING",
+    "NONE",
+    "2021-06-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "text",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "text",
+    "delay"
+   ],
+   "relations": [
+    [
+     "text",
+     "delay",
+     "BEFORE",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "text",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ],
+    [
+     "delay",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "text",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "delay",
+     "DELAY_COMMENCEMENT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNKNOWN_EFFECTIVE_DATE",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2021-01-01"
+   ],
+   [
+    "p1@text",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1",
+    "2021-01-01",
+    null
+   ]
+  ]
+ },
+ "delay_moves_text": {
+  "applications": [
+   [
+    "delay",
+    "APPLIED",
+    "NONE",
+    "2021-06-01",
+    "KNOWN",
+    "DAY",
+    "KNOWN_COMMENCED"
+   ],
+   [
+    "text",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [
+   [
+    "p1",
+    "KNOWN_COMMENCED",
+    []
+   ]
+  ],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "delay",
+    "text"
+   ],
+   "relations": [
+    [
+     "text",
+     "delay",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "text",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ],
+    [
+     "delay",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "text",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "delay",
+     "DELAY_COMMENCEMENT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "EXACT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2022-01-01"
+   ],
+   [
+    "p1@text",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1",
+    "2022-01-01",
+    null
+   ]
+  ]
+ },
+ "h6_baseline": {
+  "applications": [
+   [
+    "a",
+    "CONFLICT",
+    "CONFLICTING_SOURCES",
+    "2022-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "b",
+    "CONFLICT",
+    "CONFLICTING_SOURCES",
+    "2023-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "cross-slot-baseline:p1:0:a:b",
+    "CONFLICTING_EFFECTIVE_DATES",
+    [
+     "a",
+     "b"
+    ]
+   ]
+  ],
+  "detect_conflicts": [
+   [
+    "cross-slot-baseline:p1:0:a:b",
+    "CONFLICTING_EFFECTIVE_DATES",
+    [
+     "a",
+     "b"
+    ]
+   ]
+  ],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "a",
+    "b"
+   ],
+   "relations": [
+    [
+     "a",
+     "b",
+     "BEFORE",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "a",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ],
+    [
+     "b",
+     "2023-01-01",
+     "2023-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "a",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "b",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "CONFLICTING_SOURCES",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "legal_order_tie": {
+  "applications": [
+   [
+    "a",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "b",
+    "CONFLICT",
+    "CONFLICTING_SOURCES",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "old-text-mismatch:p1:b",
+    "OLD_TEXT_MISMATCH",
+    [
+     "b"
+    ]
+   ]
+  ],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "a",
+    "b"
+   ],
+   "relations": [
+    [
+     "a",
+     "b",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "a",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ],
+    [
+     "b",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW A",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "a",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "b",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "CONFLICTING_SOURCES",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2021-01-01"
+   ],
+   [
+    "p1@a",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW A",
+    "2021-01-01",
+    null
+   ]
+  ]
+ },
+ "multi_target": {
+  "applications": [
+   [
+    "d2",
+    "APPLIED",
+    "NONE",
+    "2021-06-01",
+    "KNOWN",
+    "DAY",
+    "KNOWN_COMMENCED"
+   ],
+   [
+    "t1",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "t2",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [
+   [
+    "p2",
+    "KNOWN_COMMENCED",
+    []
+   ]
+  ],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "t1",
+    "d2",
+    "t2"
+   ],
+   "relations": [
+    [
+     "t1",
+     "t2",
+     "BEFORE",
+     null
+    ],
+    [
+     "t1",
+     "d2",
+     "BEFORE",
+     null
+    ],
+    [
+     "t2",
+     "d2",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "t1",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ],
+    [
+     "t2",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ],
+    [
+     "d2",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW one",
+    false,
+    false
+   ],
+   [
+    "p2",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW two",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "t1",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "t2",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "d2",
+     "DELAY_COMMENCEMENT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "EXACT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2021-01-01"
+   ],
+   [
+    "p1@t1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW one",
+    "2021-01-01",
+    null
+   ],
+   [
+    "base-p2",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW second",
+    "2020-01-01",
+    "2022-01-01"
+   ],
+   [
+    "p2@t2",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW two",
+    "2022-01-01",
+    null
+   ]
+  ]
+ },
+ "not_applicable_effective": {
+  "applications": [
+   [
+    "na",
+    "NOT_APPLIED_UNKNOWN_DATE",
+    "NONE",
+    null,
+    "NOT_APPLICABLE",
+    "UNKNOWN",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "na"
+   ],
+   "relations": [],
+   "spans": [
+    [
+     "na",
+     null,
+     null,
+     "NOT_APPLICABLE"
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "na",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNKNOWN_EFFECTIVE_DATE",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "recorded_order": {
+  "applications": [
+   [
+    "earlier",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "later",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "slot_unknown:p1:earlier:later",
+    "SLOT_UNKNOWN",
+    [
+     "earlier",
+     "later"
+    ]
+   ]
+  ],
+  "detect_conflicts": [
+   [
+    "slot_unknown:p1:earlier:later",
+    "SLOT_UNKNOWN",
+    [
+     "earlier",
+     "later"
+    ]
+   ]
+  ],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "earlier",
+    "later"
+   ],
+   "relations": [
+    [
+     "earlier",
+     "later",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "earlier",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ],
+    [
+     "later",
+     "2021-01-01",
+     "2021-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "earlier",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "later",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNRESOLVED_AMENDMENT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "retro_plus_delay": {
+  "applications": [
+   [
+    "delay",
+    "APPLIED",
+    "NONE",
+    "2021-06-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "retro",
+    "APPLIED",
+    "NONE",
+    "2023-01-01",
+    "KNOWN",
+    "DAY",
+    "KNOWN_COMMENCED"
+   ],
+   [
+    "text",
+    "CONFLICT",
+    "CONFLICTING_SOURCES",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [
+   [
+    "p1",
+    "KNOWN_COMMENCED",
+    []
+   ]
+  ],
+  "conflicts": [
+   [
+    "old-text-mismatch:p1:text",
+    "OLD_TEXT_MISMATCH",
+    [
+     "text"
+    ]
+   ]
+  ],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "retro",
+    "delay",
+    "text"
+   ],
+   "relations": [
+    [
+     "text",
+     "delay",
+     "EQUAL",
+     null
+    ],
+    [
+     "text",
+     "retro",
+     "AFTER",
+     null
+    ],
+    [
+     "delay",
+     "retro",
+     "AFTER",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "text",
+     "2022-06-01",
+     "2022-06-02",
+     null
+    ],
+    [
+     "delay",
+     "2022-06-01",
+     "2022-06-02",
+     null
+    ],
+    [
+     "retro",
+     "2020-01-01",
+     "2020-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW retro",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "text",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "delay",
+     "DELAY_COMMENCEMENT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "retro",
+     "RETROACTIVE_EFFECT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "CONFLICTING_SOURCES",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2020-01-01"
+   ],
+   [
+    "p1@retro",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW retro",
+    "2020-01-01",
+    null
+   ],
+   [
+    "p1@delay",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW retro",
+    "2022-06-01",
+    null
+   ],
+   [
+    "p1@delay-predecessor",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2022-06-01"
+   ]
+  ]
+ },
+ "retro_replace": {
+  "applications": [
+   [
+    "replace",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2020-06-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "retro",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2023-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "slot_unknown:p1:replace:retro",
+    "SLOT_UNKNOWN",
+    [
+     "replace",
+     "retro"
+    ]
+   ]
+  ],
+  "detect_conflicts": [
+   [
+    "slot_unknown:p1:replace:retro",
+    "SLOT_UNKNOWN",
+    [
+     "replace",
+     "retro"
+    ]
+   ]
+  ],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "replace",
+    "retro"
+   ],
+   "relations": [
+    [
+     "replace",
+     "retro",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "replace",
+     "2020-06-01",
+     "2020-06-02",
+     null
+    ],
+    [
+     "retro",
+     "2020-06-01",
+     "2020-06-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "replace",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "retro",
+     "RETROACTIVE_EFFECT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNRESOLVED_AMENDMENT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "retro_unknown_nd": {
+  "applications": [
+   [
+    "replace",
+    "APPLIED",
+    "NONE",
+    "2020-06-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "retro",
+    "CONFLICT",
+    "CONFLICTING_SOURCES",
+    "2023-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "retroactive-old-text-mismatch:p1:retro",
+    "OLD_TEXT_MISMATCH",
+    [
+     "retro"
+    ]
+   ]
+  ],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "replace",
+    "retro"
+   ],
+   "relations": [
+    [
+     "replace",
+     "retro",
+     "BEFORE",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "replace",
+     "2020-06-01",
+     "2020-06-02",
+     null
+    ],
+    [
+     "retro",
+     "2023-01-01",
+     "2023-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW replaced",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "replace",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "retro",
+     "RETROACTIVE_EFFECT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "CONFLICTING_SOURCES",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2020-06-01"
+   ],
+   [
+    "p1@replace",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW replaced",
+    "2020-06-01",
+    null
+   ]
+  ]
+ },
+ "same_slot": {
+  "applications": [
+   [
+    "a",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2022-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "b",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2022-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "slot_unknown:p1:a:b",
+    "SLOT_UNKNOWN",
+    [
+     "a",
+     "b"
+    ]
+   ]
+  ],
+  "detect_conflicts": [
+   [
+    "slot_unknown:p1:a:b",
+    "SLOT_UNKNOWN",
+    [
+     "a",
+     "b"
+    ]
+   ]
+  ],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "a",
+    "b"
+   ],
+   "relations": [
+    [
+     "a",
+     "b",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "a",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ],
+    [
+     "b",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "a",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "b",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNRESOLVED_AMENDMENT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "same_slot_legal_order": {
+  "applications": [
+   [
+    "a",
+    "APPLIED",
+    "NONE",
+    "2022-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "b",
+    "CONFLICT",
+    "CONFLICTING_SOURCES",
+    "2022-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "old-text-mismatch:p1:b",
+    "OLD_TEXT_MISMATCH",
+    [
+     "b"
+    ]
+   ]
+  ],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "a",
+    "b"
+   ],
+   "relations": [
+    [
+     "a",
+     "b",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "a",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ],
+    [
+     "b",
+     "2022-01-01",
+     "2022-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW A",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "a",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "b",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "CONFLICTING_SOURCES",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2022-01-01"
+   ],
+   [
+    "p1@a",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW A",
+    "2022-01-01",
+    null
+   ]
+  ]
+ },
+ "set_effective": {
+  "applications": [
+   [
+    "set",
+    "APPLIED",
+    "NONE",
+    "2021-02-01",
+    "KNOWN",
+    "DAY",
+    "KNOWN_COMMENCED"
+   ],
+   [
+    "text",
+    "APPLIED",
+    "NONE",
+    "2021-01-01",
+    "KNOWN",
+    "DAY",
+    null
+   ]
+  ],
+  "commencement": [
+   [
+    "p1",
+    "KNOWN_COMMENCED",
+    []
+   ]
+  ],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "set",
+    "text"
+   ],
+   "relations": [
+    [
+     "text",
+     "set",
+     "EQUAL",
+     null
+    ]
+   ],
+   "spans": [
+    [
+     "text",
+     "2023-01-01",
+     "2023-01-02",
+     null
+    ],
+    [
+     "set",
+     "2023-01-01",
+     "2023-01-02",
+     null
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "text",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "set",
+     "SET_EFFECTIVE_DATE",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "EXACT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    "2023-01-01"
+   ],
+   [
+    "p1@text",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW SYNTHETIC_NOT_REAL_EGYPTIAN_LAW v1",
+    "2023-01-01",
+    null
+   ]
+  ]
+ },
+ "unknown_effective": {
+  "applications": [
+   [
+    "u",
+    "NOT_APPLIED_UNKNOWN_DATE",
+    "NONE",
+    null,
+    "UNKNOWN",
+    "UNKNOWN",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [],
+  "detect_conflicts": [],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "u"
+   ],
+   "relations": [],
+   "spans": [
+    [
+     "u",
+     null,
+     null,
+     "UNKNOWN"
+    ]
+   ],
+   "unorderable": []
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "u",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNKNOWN_EFFECTIVE_DATE",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ },
+ "year_precision": {
+  "applications": [
+   [
+    "day",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2023-06-15",
+    "KNOWN",
+    "DAY",
+    null
+   ],
+   [
+    "year",
+    "UNRESOLVED",
+    "POSSIBLE_CONFLICT",
+    "2023-01-01",
+    "KNOWN",
+    "YEAR",
+    null
+   ]
+  ],
+  "commencement": [],
+  "conflicts": [
+   [
+    "slot_unknown:p1:day:year",
+    "SLOT_UNKNOWN",
+    [
+     "day",
+     "year"
+    ]
+   ]
+  ],
+  "detect_conflicts": [
+   [
+    "slot_unknown:p1:day:year",
+    "SLOT_UNKNOWN",
+    [
+     "day",
+     "year"
+    ]
+   ]
+  ],
+  "moved": {},
+  "order": {
+   "ordered": [
+    "year",
+    "day"
+   ],
+   "relations": [
+    [
+     "year",
+     "day",
+     "UNORDERABLE",
+     "OVERLAPPING_RANGE"
+    ]
+   ],
+   "spans": [
+    [
+     "year",
+     "2023-01-01",
+     "2024-01-01",
+     null
+    ],
+    [
+     "day",
+     "2023-06-15",
+     "2023-06-16",
+     null
+    ]
+   ],
+   "unorderable": [
+    [
+     "day",
+     "year",
+     "OVERLAPPING_RANGE"
+    ]
+   ]
+  },
+  "provisions": [
+   [
+    "p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    false,
+    false
+   ]
+  ],
+  "renumbered": {},
+  "resolver": {
+   "conflicts": [],
+   "corrections": [],
+   "effective": [
+    [
+     "year",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ],
+    [
+     "day",
+     "REPLACE_TEXT",
+     "PENDING",
+     "VALID"
+    ]
+   ],
+   "invalid": []
+  },
+  "uncertainty": "UNRESOLVED_AMENDMENT",
+  "versions": [
+   [
+    "base-p1",
+    "SYNTHETIC_NOT_REAL_EGYPTIAN_LAW original",
+    "2020-01-01",
+    null
+   ]
+  ]
+ }
+}

@@ -1,0 +1,10 @@
+# ADR-0004 evidence is not authority
+
+- Title: `Evidence` + `Rights` + `NOT_DETERMINED`; no silent legal effect
+- Status: `ACCEPT` working; no `PRODUCTION`; `UNKNOWN`; `PARTIALLY_VERIFIED`; `SYNTHETIC`; `BLOCKED`; `NOT APPROVED`; no `MERGE`; `NOT_APPLIED`; `NOT_DETERMINED`; `NOT PRODUCTION`.
+- Context: `source authenticity`, `integrity`, `extraction`, `interpretation`, `effect`; `RIGHTS_UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no real. `UNKNOWN`. `BLOCKED`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Decision: `EvidenceRecord`, `OriginalArtifact`, `checksum` not authenticity, `RightsStatus`, `Approval`, `UNKNOWN`, `INSUFFICIENT`, `CONFLICT`, `NOT_DETERMINED`, no `LEGAL OPINION`. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Consequences: no invented; no unknown rights; no silent conflict; no `LawVM ExecutionAuthorization` claim. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. `BLOCKED`. `NOT APPROVED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Alternatives: `checksum=authentic`, `text=legal`, `unknown allowed`, `document approval`. no. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Reversibility: explicit `ExecutionAuthorization`, `RESOLVED_BY_OWNER`, `RIGHTS`. `UNKNOWN`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. no `PRODUCTION`. `NOT APPROVED`. `BLOCKED`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.
+- Conditions for reconsideration: owner/legal, no silent. `DEFER_TO_OWNER`. `UNKNOWN`. `BLOCKED`. `PARTIALLY_VERIFIED`. `SYNTHETIC`. `NOT PRODUCTION`. `NOT APPROVED`. `UNKNOWN`. `NOT_APPLIED`. `NOT_DETERMINED`. `NOT PRODUCTION`. `SYNTHETIC`. `UNKNOWN`.

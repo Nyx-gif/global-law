@@ -1,0 +1,37 @@
+# The engine suite as its own workflow, on every pull request whatever the base branch.
+# It exists to separate two causes: if this schedules while temporal-engine.yml stays
+# queued, the problem is that workflow's own configuration (its runs-on label), not the
+# repository's queue. Same suite, same command, fail-closed.
+name: engine-tests
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engine-tests:
+    runs-on: ubuntu-22.04  # the label this repository's green runs use; temporal-engine.yml asks for ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: temporal-engine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Event and resolved commit
+        run: |
+          echo "event: ${{ github.event_name }}"
+          echo "resolved HEAD: $(git rev-parse HEAD)"
+      - name: Engine tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests
+      - name: Byte-compile
+        run: python -m compileall -q src tests
