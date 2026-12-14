@@ -51,7 +51,7 @@ Kind: descriptive. Audience: owner, architects, engineers. Purpose: translate Ma
 5. Capabilities checked: PIT, partial, multiple, full/partial repeal, delayed, retroactive, transitional, provenance, conflicts, bitemporal/addability. `IMPLEMENTED` synthetic + TASK 002.
 6. No `EXISTS_AND_VERIFIED` claim for Egyptian engine. `VERIFIED`.
 
-### Stage 5 architecture selection and owner decisions
+### Stage 5 architecture selection and recorded owner decisions
 
 1. Choose `Option B`. Owner-adopted 2026-12-01, `OWNER_DECISIONS_RECORDED`. `VERIFIED`.
 2. Do not irreversibly lock DB, bitemporal details, source rights, API. `IMPLEMENTED`.
