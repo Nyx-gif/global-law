@@ -31,11 +31,13 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 from temporal_engine.amendments import commencement_of, replay_amendments
-from temporal_engine.commencement import commencement_gate
+from temporal_engine.commencement import CommencementStatus, commencement_gate
 from temporal_engine.domain import (
     AmendmentOperationType,
+    ConflictStatus,
     ConditionFulfillment,
     LegalDate,
+    LegalInterval,
     TransactionInterval,
     UncertaintyStatus,
 )
@@ -1434,6 +1436,127 @@ class Step13BaseVersionsAfterCeilingVisibility(unittest.TestCase):
         self.assertEqual(entry.base_versions_after_ceiling, 1)
         self.assertEqual(entry.commencement_events_after_ceiling, 1)
         self.assertEqual(entry.known_at_ceiling, T1)
+
+
+
+
+class Step13ConflictingCommencementSources(unittest.TestCase):
+    """PR #3 review item 1: two independent sources, two doors, one answer.
+
+    Reproduced on the pre-fix code: ``commencement_of`` judged two
+    independent commencement events for ``p1`` with different known
+    dates (2020-01-15 and 2021-03-01, both recorded at T1) as
+    ``CONFLICTING`` with no date value -- the distinct-known-dates
+    rule in ``amendments.py`` -- while the query door returned the
+    provision as ``EXACT`` with ``conflict_status`` NONE, because
+    ``commencement_gate`` picks the latest known date as its safe
+    date and ``commencement_uncertainty`` therefore found nothing to
+    refuse.  The query path now mirrors the gate's conflict verdict:
+    ``UNRESOLVED_AMENDMENT`` + ``CONFLICTING_SOURCES``, never EXACT,
+    and ``commencement_of`` itself is unchanged.
+    """
+
+    def _events(self):
+        return [
+            event("e1", LegalDate.known(date(2020, 1, 15)), recorded_at=T1),
+            event("e2", LegalDate.known(date(2021, 3, 1)), recorded_at=T1),
+        ]
+
+    def test_a_conflicting_sources_agree_on_both_doors(self) -> None:
+        events = self._events()
+        # Door 1 (the reference gate): CONFLICTING, no date value.
+        gate_result = commencement_of("p1", commencements=events, known_at=T2)
+        self.assertEqual(gate_result.status, CommencementStatus.CONFLICTING)
+        self.assertIsNone(gate_result.commencement_date.value)
+        # Door 2 (the query path): never EXACT, conflict visible.
+        result = _engine((), events, txn=T2)
+        self.assertEqual(result.uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(result.conflict_status, ConflictStatus.CONFLICTING_SOURCES)
+        self.assertFalse(result.is_exact)
+        # The mapper the query door shares with the selector agrees.
+        self.assertEqual(
+            commencement_uncertainty("p1", (), events, known_at=T2),
+            (UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.CONFLICTING_SOURCES),
+        )
+        selection = provision_at(
+            [base()], "p1", LEGAL, T2, commencements=events,
+        )
+        self.assertEqual(selection.uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(selection.conflict_status, ConflictStatus.CONFLICTING_SOURCES)
+
+    def test_a_controls_single_and_same_date_events_stay_exact(self) -> None:
+        """The refusal is about *disagreeing* dates, not about sources:
+        one event, or two events naming the same date, stay EXACT; a
+        disagreeing event recorded after the cutoff is not known yet
+        and likewise cannot conflict."""
+        e1, e2 = self._events()
+        same_date = [
+            e1,
+            event("e_dup", LegalDate.known(date(2020, 1, 15)), recorded_at=T1),
+        ]
+        for label, evs in (
+            ("single", [e1]),
+            ("same_date", same_date),
+            ("second_after_cutoff", [e1, replace(e2, recorded_at=T3)]),
+        ):
+            with self.subTest(scenario=label):
+                result = _engine((), evs, txn=T2)
+                self.assertEqual(result.uncertainty, UncertaintyStatus.EXACT)
+                self.assertEqual(result.conflict_status, ConflictStatus.NONE)
+
+
+class Step13ExactDayBoundaries(unittest.TestCase):
+    """PR #3 review item 2: the boundaries are exact to the day.
+
+    The existing tests catch *removing* these checks outright, but
+    every fixture sits far from the boundary, so shifting a boundary
+    by one day passed them all.  Both checks are now pinned at the
+    exact day and at +/- one day, so a one-day shift in either
+    direction fails here:
+
+    * Commencement boundary -- ``amendments.py`` in
+      ``commencement_of``: ``chosen.value > as_of_legal`` decides
+      ``NOT_YET_COMMENCED`` vs ``KNOWN_COMMENCED``.  On the
+      commencement date itself the provision HAS commenced
+      (the comparison is strict).
+    * Validity interval -- ``domain.py`` ``LegalInterval._start_ok``
+      (start inclusive: ``as_of >= start``) and ``_end_ok`` (end
+      exclusive by default: ``as_of < end``).
+    """
+
+    def test_b_commencement_day_itself_has_commenced(self) -> None:
+        commenced = date(2023, 1, 1)
+        events = [event("e1", LegalDate.known(commenced), recorded_at=T1)]
+        cases = (
+            (commenced - timedelta(days=1), CommencementStatus.NOT_YET_COMMENCED),
+            (commenced, CommencementStatus.KNOWN_COMMENCED),
+            (commenced + timedelta(days=1), CommencementStatus.KNOWN_COMMENCED),
+        )
+        for as_of_legal, expected in cases:
+            with self.subTest(as_of_legal=as_of_legal.isoformat()):
+                result = commencement_of(
+                    "p1", commencements=events, as_of_legal=as_of_legal, known_at=T2,
+                )
+                self.assertEqual(result.status, expected)
+                self.assertEqual(result.commencement_date.value, commenced)
+
+    def test_b_interval_start_inclusive_end_exclusive_to_the_day(self) -> None:
+        start = date(2020, 1, 15)
+        end = date(2021, 3, 1)
+        interval = LegalInterval(
+            start=LegalDate.known(start), end=LegalDate.known(end),
+        )
+        cases = (
+            (start - timedelta(days=1), False),
+            (start, True),
+            (start + timedelta(days=1), True),
+            (end - timedelta(days=1), True),
+            (end, False),
+            (end + timedelta(days=1), False),
+        )
+        for as_of, expected in cases:
+            with self.subTest(as_of=as_of.isoformat()):
+                self.assertEqual(interval.contains(as_of), expected)
 
 
 if __name__ == "__main__":

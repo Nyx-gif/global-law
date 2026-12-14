@@ -836,6 +836,27 @@ def commencement_uncertainty(
         return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.NONE
     if _correction_gate_relevant(target_id, operations, known_at):
         return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.NONE
+    # PR #3 review: two independent commencement events known at the
+    # cutoff with different known dates conflict exactly as in
+    # ``commencement_of`` (distinct known dates > 1): the gate above
+    # picks the latest date as its safe date, but the query door must
+    # not claim EXACT on a date the sources dispute.  Events the gate
+    # already rejected never reach this check (bad status returned
+    # above), so conditioned/unknown events contribute nothing here
+    # either; final check, after the correction gate, so every prior
+    # refusal keeps its existing precedence.
+    _known_event_dates = {
+        ev.commencement_date.value
+        for ev in commencements
+        if ev.target_id == target_id
+        and ev.recorded_at is not None
+        and not ev.unknown_date
+        and ev.commencement_date.knowledge is DateKnowledge.KNOWN
+        and ev.commencement_date.value is not None
+        and (known_at is None or ensure_utc(ev.recorded_at) <= known_at)
+    }
+    if len(_known_event_dates) > 1:
+        return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.CONFLICTING_SOURCES
     return None
 
 
