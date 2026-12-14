@@ -46,6 +46,7 @@ from .domain import (
     DatePrecision,
     EvidenceRecord,
     EvidenceVerificationStatus,
+    ExecutionStatus,
     HumanReviewStatus,
     InstrumentVersion,
     Jurisdiction,
@@ -60,6 +61,7 @@ from .domain import (
     TemporalAxis,
     TransactionInterval,
     UncertaintyStatus,
+    ValidationStatus,
     ensure_utc,
     utc_now,
 )
@@ -825,7 +827,11 @@ def commencement_uncertainty(
     Commencement events with unknown recorded time, or recorded after
     ``known_at``, refuse EXACT; the events never grant it.  A conditioned
     event refuses EXACT unless a supplied ``fulfillments`` record proves it
-    fulfilled by ``known_at``.
+    fulfilled by ``known_at``.  Distinct known commencement dates pooled
+    across every visible source refuse EXACT as conflicting sources --
+    each event counts separately, while SET/DELAY operations contribute
+    only their single latest visible known date (the gate's
+    latest-is-safe rule), which can itself dispute an event date.
     """
     status, _date, _recorded = commencement_gate(
         target_id, operations, commencements, known_at=known_at, fulfillments=fulfillments
@@ -845,7 +851,22 @@ def commencement_uncertainty(
     # above), so conditioned/unknown events contribute nothing here
     # either; final check, after the correction gate, so every prior
     # refusal keeps its existing precedence.
-    _known_event_dates = {
+    # PR #3 delegated ruling (2026), narrowed by the leader's two-delay
+    # decision: the pool is every known commencement source visible at
+    # the ceiling, not events alone -- but the sources are collected by
+    # kind.  Each commencement event is an independent source (two
+    # events with different known dates conflict).  DELAY_COMMENCEMENT /
+    # SET_EFFECTIVE_DATE operations instead follow the gate's documented
+    # latest-is-safe rule (commencement.py): only the single latest
+    # visible known ``new_effective_date`` among them counts, so
+    # sequential delays/sets never dispute each other -- while that one
+    # operation date can still dispute an event date.  Operations are
+    # filtered by the gate's own visibility rules (commencement type,
+    # pending, not invalid, not conflicted, strict ceiling cut on a
+    # known ``recorded_at``; an undated operation stays visible, as in
+    # the gate), so a source the gate ignores contributes nothing.
+    # Conflict only when the pooled distinct dates then exceed 1.
+    _known_commencement_dates = {
         ev.commencement_date.value
         for ev in commencements
         if ev.target_id == target_id
@@ -855,7 +876,26 @@ def commencement_uncertainty(
         and ev.commencement_date.value is not None
         and (known_at is None or ensure_utc(ev.recorded_at) <= known_at)
     }
-    if len(_known_event_dates) > 1:
+    _known_operation_dates = [
+        op.new_effective_date.value
+        for op in operations
+        if op.target_id == target_id
+        and op.operation_type in COMMENCEMENT_TYPES
+        and op.execution_status == ExecutionStatus.PENDING
+        and op.validation_status != ValidationStatus.INVALID
+        and op.conflict_status not in {ConflictStatus.CONFLICTING_SOURCES, ConflictStatus.UNRESOLVED}
+        and op.new_effective_date is not None
+        and op.new_effective_date.knowledge is DateKnowledge.KNOWN
+        and op.new_effective_date.value is not None
+        and not (
+            known_at is not None
+            and op.recorded_at is not None
+            and ensure_utc(op.recorded_at) > known_at
+        )
+    ]
+    if _known_operation_dates:
+        _known_commencement_dates.add(max(_known_operation_dates))
+    if len(_known_commencement_dates) > 1:
         return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.CONFLICTING_SOURCES
     return None
 

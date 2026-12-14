@@ -1226,6 +1226,7 @@ def commencement_of(
     conditions: list[str] = []
 
     known_dates: list[LegalDate] = []
+    operation_known_dates: list[LegalDate] = []
     provisional_dates: list[date] = []
     missing_flag = False
     missing_causes: set[str] = set()
@@ -1327,7 +1328,7 @@ def commencement_of(
             continue
         kind = _legal_date_kind(nd)
         if kind == CommencementStatus.KNOWN_COMMENCED:
-            known_dates.append(nd)
+            operation_known_dates.append(nd)
         elif kind == CommencementStatus.CONDITIONAL:
             conditional_flag = True
         elif kind == CommencementStatus.CONFLICTING:
@@ -1337,6 +1338,23 @@ def commencement_of(
         else:
             missing_flag = True
             missing_causes.add("OPERATION_UNKNOWN")
+
+    # Leader's two-delay decision (mirrors ``commencement_uncertainty``
+    # in temporal.py): DELAY_COMMENCEMENT/SET_EFFECTIVE_DATE operations
+    # contribute only their single latest visible known date (max over
+    # the operations the ceiling cut above left visible), so sequential
+    # delays/sets never dispute each other; each commencement event
+    # still counts separately above, and that one operation date can
+    # dispute an event date.  Conflict below is over the pooled
+    # distinct dates.  A valueless known-kind date (BEFORE_RECORD)
+    # keeps its previous contribution when no valued date exists.
+    _valued_operation_dates = [
+        d for d in operation_known_dates if d.value is not None
+    ]
+    if _valued_operation_dates:
+        known_dates.append(max(_valued_operation_dates, key=lambda d: d.value))
+    elif operation_known_dates:
+        known_dates.extend(operation_known_dates)
 
     # 3. instrument / amendment fields
     inst = instrument
@@ -3112,11 +3130,33 @@ def replay_amendments(
 
     replayed_provisions: list[ReplayedProvision] = []
     all_versions: list[ProvisionVersion] = []
+    # PR #3 delegated ruling: a provision whose commencement item in this
+    # result is CONFLICTING inherits that conflict -- its uncertainty may
+    # not read EXACT while its own commencement entry disputes the date
+    # (e.g. an event and a SET_EFFECTIVE_DATE known at the ceiling with
+    # different dates: the gate applies the text from the latest date,
+    # but commencement_of reports CONFLICTING).  UNRESOLVED_AMENDMENT is
+    # the replay convention for a conflicting commencement (the gate path
+    # at the H1 fail-closed branch bumps the same value); rank-max keeps
+    # any stronger existing uncertainty.  Applied here, where the
+    # per-provision uncertainty materializes, so the aggregate below
+    # inherits it with no further change.
+    _conflicting_commencement_targets = {
+        c.target_id
+        for c in commencement_results
+        if c.status is CommencementStatus.CONFLICTING
+    }
     for pid in sorted(states.keys()):
         st = states[pid]
         chain = tuple(st.chain)
         all_versions.extend(chain)
         uncertainty = _state_uncertainty(st)
+        if (
+            pid in _conflicting_commencement_targets
+            and _UNCERTAINTY_RANK.get(uncertainty, 0)
+            < _UNCERTAINTY_RANK[UncertaintyStatus.UNRESOLVED_AMENDMENT]
+        ):
+            uncertainty = UncertaintyStatus.UNRESOLVED_AMENDMENT
         if st.conflicted:
             uncertainty = UncertaintyStatus.CONFLICTING_SOURCES
         replayed_provisions.append(
