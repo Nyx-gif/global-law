@@ -1154,16 +1154,16 @@ class Step13CutoffRuleBuiltDirectly(unittest.TestCase):
         """Why no input can make the overlay stamp exceed the ceiling.
 
         The overlay stamp is ``max(delay stamp, candidate stamp)`` at
-        ``amendments.py:2402``.  Both components are bounded by the
+        ``amendments.py:2458``.  Both components are bounded by the
         ceiling before that line: a DELAY operation with an explicit
         ``recorded_at`` after the ceiling is cut at
-        ``amendments.py:2336`` (and its sort key falls back to
+        ``amendments.py:2183`` (and its sort key falls back to
         ``recorded_sys`` only for an undated operation,
-        ``amendments.py:2328``); a candidate version stamp is either the
+        ``amendments.py:2384``); a candidate version stamp is either the
         operation's own explicit stamp, already cut by the same loop, or
         a clamped implicit stamp that can never exceed its predecessor's
-        stamp (``amendments.py:1651``); and base versions themselves are
-        filtered on the ceiling (``amendments.py:1778``).  So a stamp
+        stamp (``amendments.py:1706``); and base versions themselves are
+        filtered on the ceiling (``amendments.py:1833``).  So a stamp
         above the ceiling would need a visible base above the ceiling.
         This test builds the closest case -- a DELAY known at the
         ceiling over a base that is not -- and asserts the rule holds.  The
