@@ -830,8 +830,11 @@ def commencement_uncertainty(
     fulfilled by ``known_at``.  Distinct known commencement dates pooled
     across every visible source refuse EXACT as conflicting sources --
     each event counts separately, while SET/DELAY operations contribute
-    only their single latest visible known date (the gate's
-    latest-is-safe rule), which can itself dispute an event date.
+    only their single latest visible known date, which can itself dispute
+    an event date.  The gate now reports that dispute itself
+    (``CONFLICTING`` with the latest safe date), so the first check below
+    already refuses EXACT; the pool at the end is kept as a second,
+    independent layer, not as the only one.
     """
     status, _date, _recorded = commencement_gate(
         target_id, operations, commencements, known_at=known_at, fulfillments=fulfillments
@@ -844,13 +847,16 @@ def commencement_uncertainty(
         return UncertaintyStatus.UNRESOLVED_AMENDMENT, ConflictStatus.NONE
     # PR #3 review: two independent commencement events known at the
     # cutoff with different known dates conflict exactly as in
-    # ``commencement_of`` (distinct known dates > 1): the gate above
-    # picks the latest date as its safe date, but the query door must
-    # not claim EXACT on a date the sources dispute.  Events the gate
-    # already rejected never reach this check (bad status returned
-    # above), so conditioned/unknown events contribute nothing here
-    # either; final check, after the correction gate, so every prior
-    # refusal keeps its existing precedence.
+    # ``commencement_of`` (distinct known dates > 1): the query door must
+    # not claim EXACT on a date the sources dispute.  The gate reports
+    # that dispute itself now, so a pooled conflict is normally caught by
+    # the CONFLICTING check above; this pool stays as the second layer so
+    # the door still refuses EXACT on a disputed date if the gate's
+    # verdict ever narrows again.  Events the gate already rejected never
+    # reach this check (bad status returned above), so conditioned/unknown
+    # events contribute nothing here either; final check, after the
+    # correction gate, so every prior refusal keeps its existing
+    # precedence.
     # PR #3 delegated ruling (2026), narrowed by the leader's two-delay
     # decision: the pool is every known commencement source visible at
     # the ceiling, not events alone -- but the sources are collected by

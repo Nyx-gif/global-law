@@ -91,6 +91,7 @@ from .domain import (
 # Names preserved by alias: the gate lives in .commencement (single home).
 from .commencement import (
     COMMENCEMENT_TYPES as _COMMENCEMENT_TYPES,
+    GATE_DATE_STATUSES,
     CommencementStatus,
     commencement_events_after_ceiling as _count_commencement_events_after_ceiling,
     commencement_gate as _commencement_gate,
@@ -538,9 +539,11 @@ def operation_ordering_date(
     """The date an operation takes under the named strategy.
 
     ADJUSTED: RETROACTIVE_EFFECT and commencement operations order by a known
-    new_effective_date; text operations move to the commencement gate date only
-    when the gate is KNOWN_COMMENCED, known, and later than their own date;
-    corrections never move.  NOMINAL: effective_order_date (legacy view).
+    new_effective_date; text operations move to the commencement gate date when
+    the gate carries one -- ``KNOWN_COMMENCED`` for a settled commencement and
+    ``CONFLICTING`` for a disputed one, whose latest safe date still places the
+    text -- and that date is later than their own; corrections never move.
+    NOMINAL: effective_order_date (legacy view).
 
     A ``gate_cache`` must not outlive one fulfillment set: its key does not
     include ``fulfillments``, so a cache built for one set of condition
@@ -572,7 +575,7 @@ def operation_ordering_date(
         cache[cache_key] = _commencement_gate(op.target_id, operations, commencements, known_at=op_known_at, fulfillments=fulfillments)
     gate_status, gate_date, _gate_recorded = cache[cache_key]
     if (
-        gate_status is CommencementStatus.KNOWN_COMMENCED
+        gate_status in GATE_DATE_STATUSES
         and gate_date is not None
         and is_known(gate_date)
         and is_known(nominal)
@@ -2244,9 +2247,28 @@ def replay_amendments(
             )
             continue
 
-        # ---- H1: conditional/conflicting commencement gate fails closed
+        # ---- H1: conditional/conflicting/unknown commencement gate fails closed
+        # A verdict that carries a date still places text: ``KNOWN_COMMENCED``
+        # for a settled commencement, and ``CONFLICTING`` for a disputed one,
+        # where the returned date is the latest safe date text may be applied
+        # from until an authorized reviewer resolves the dispute.  Refusing a
+        # disputed commencement here would leave the base text in force with
+        # no date at which the amendment ever lands -- a worse error than a
+        # date the sources contest.  The dispute is carried instead of the
+        # application being dropped: this target's commencement entry records
+        # ``CONFLICTING`` (``record_commencement`` below, through
+        # ``commencement_of``) and every provision of the target inherits
+        # ``UNRESOLVED_AMENDMENT`` from it below, so nothing here reads EXACT.
+        # A verdict with no date (a source-level conflicting/conditional/
+        # unknown date) has nothing to place and still fails closed.
         _gate_status, _gate_date, _gate_recorded_at = _gate_for(op)
-        if op_type not in _COMMENCEMENT_TYPES and op_type != AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT and _gate_status is not None and _gate_status != CommencementStatus.KNOWN_COMMENCED:
+        _gate_places_text = (
+            _gate_status in GATE_DATE_STATUSES
+            and _gate_date is not None
+            and is_known(_gate_date)
+            and _gate_date.value is not None
+        )
+        if op_type not in _COMMENCEMENT_TYPES and op_type != AmendmentOperationType.CORRECT_PREVIOUS_AMENDMENT and _gate_status is not None and not _gate_places_text:
             applications.append(
                 base_app(
                     ExecutionStatus.UNRESOLVED,
@@ -3134,8 +3156,12 @@ def replay_amendments(
     # result is CONFLICTING inherits that conflict -- its uncertainty may
     # not read EXACT while its own commencement entry disputes the date
     # (e.g. an event and a SET_EFFECTIVE_DATE known at the ceiling with
-    # different dates: the gate applies the text from the latest date,
-    # but commencement_of reports CONFLICTING).  UNRESOLVED_AMENDMENT is
+    # different dates: the gate applies the text from the latest date and
+    # reports CONFLICTING, and commencement_of reports CONFLICTING).  This
+    # inheritance is what carries the dispute for a text operation the gate
+    # let through on its latest safe date; a disputed commencement the gate
+    # cannot date is still refused outright at the H1 branch above.
+    # UNRESOLVED_AMENDMENT is
     # the replay convention for a conflicting commencement (the gate path
     # at the H1 fail-closed branch bumps the same value); rank-max keeps
     # any stronger existing uncertainty.  Applied here, where the
