@@ -9,7 +9,7 @@ Recommended strategy: `Option B - Ready Data + Gap Filling`. Reuse `Global Law` 
 ## Strategic objective check
 
 - Data-first: `PARTIALLY VERIFIED`. `lexifina/egypt-law` small but complete for Constitution only; `LawCodex` broad but not consolidated; no complete Egyptian official corpus.
-- Ready-engine evaluation: `VERIFIED`. `Global Law` and `LawVM` inspected; `LawVM` tests run; no production readiness.
+- Ready-engine evaluation: `VERIFIED`. `Global Law` and `LawVM` inspected; `LawVM` tests run; no production readiness. Evidence: `eliask/lawvm` at commit `e5f5f696c30ea6dc04e7908a82ac6eb547fa9636`, in an isolated `uv` environment, `uv run pytest -n 0 -q -m 'not network and not slow' tests/test_fi_bitemporal.py tests/test_fi_temporal.py tests/test_fi_future_repeal.py tests/test_fi_temporal_activation.py tests/test_fi_duplicate_repeal_suppression.py tests/test_timeline_invariants.py` -> `170 passed in 2.39s`, and `uv run pytest -n 0 -q tests/test_legal_operation_text_patch.py` -> `16 passed in 0.24s`. Commands, environment and outputs are recorded in `TEMPORAL_ENGINE_EXPERIMENTS.md`; the repository and commit are recorded in `TASK_002_FINAL_REPORT.md`. Not run: full `scripts/ci.sh`, any `network` or `slow` marked test, and any Egyptian test.
 - Gap filling: `VERIFIED`. Gaps identified; not implemented.
 - Reuse what works: `PARTIALLY VERIFIED`. `Global Law` already reusable; `LawVM` core reusable but Egyptian adaptation unverified.
 - Preserve source integrity: `VERIFIED` designs; no data imported.
