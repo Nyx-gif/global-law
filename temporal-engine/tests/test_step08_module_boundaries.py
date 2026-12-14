@@ -141,6 +141,53 @@ def _direction_hits(tree: ast.Module, banned: tuple[str, ...], filename: str) ->
     return hits
 
 
+class Step08LegacyExports(unittest.TestCase):
+    """PR #3 review item 2: the nine legacy names are back on the public
+    surface of ``amendments``, and the three correction names that were
+    only ever re-exported by accident are importable again.
+
+    ``__all__`` is this module's public API (STEP08 treats it as such), so a
+    name that leaves it silently is a breaking change nobody recorded.
+    ``CorrectionResolution``, ``resolve_corrections`` and
+    ``correct_operation`` were not even imported, so
+    ``from temporal_engine.amendments import correct_operation`` raised
+    ImportError rather than returning the corrections object.
+    """
+
+    LEGACY = (
+        "Conflict",
+        "Correction",
+        "CorrectionResolution",
+        "REPLAY_EPOCH",
+        "apply_corrections",
+        "resolve_corrections",
+        "correct_operation",
+        "operation_sort_key",
+        "effective_order_date",
+    )
+
+    def test_the_nine_legacy_names_are_public_and_resolve(self) -> None:
+        import temporal_engine.amendments as amendments
+
+        public = _all_names(_parse("amendments.py"))
+        for name in self.LEGACY:
+            with self.subTest(legacy_export=name):
+                self.assertIn(name, public)
+                self.assertTrue(hasattr(amendments, name), name)
+
+    def test_the_three_correction_names_import_from_amendments(self) -> None:
+        from temporal_engine.amendments import (
+            CorrectionResolution,
+            correct_operation,
+            resolve_corrections,
+        )
+        import temporal_engine.corrections as corrections
+
+        self.assertIs(CorrectionResolution, corrections.CorrectionResolution)
+        self.assertIs(resolve_corrections, corrections.resolve_corrections)
+        self.assertIs(correct_operation, corrections.correct_operation)
+
+
 class Step08ModuleBoundaries(unittest.TestCase):
     def test_import_direction_is_acyclic(self) -> None:
         corrections = _parse("corrections.py")
