@@ -1339,5 +1339,102 @@ class Step13BaseVersionsFilteredByCeiling(unittest.TestCase):
         self.assertEqual(control_provision.uncertainty, UncertaintyStatus.EXACT)
 
 
+class Step13BaseVersionsAfterCeilingVisibility(unittest.TestCase):
+    """The base-version ceiling cut is counted on the target result.
+
+    Reviewer example, literally: a base version recorded 2024-01-15
+    with ``recorded_at=2024-01-01`` (T1) and
+    ``as_of_transaction=2024-02-01`` (T2).  The ceiling is T1, the base
+    is filtered out, and the target's ``CommencementResult`` must say
+    so (``base_versions_after_ceiling == 1``) instead of leaving the
+    cut invisible.  Control: without the smaller explicit
+    ``recorded_at`` the ceiling is T2 alone and the count is 0.
+    """
+
+    def _late_base(self):
+        return replace(
+            base(),
+            transaction=TransactionInterval(
+                recorded_at=datetime(2024, 1, 15, tzinfo=UTC)
+            ),
+        )
+
+    def test_reviewer_example_cut_base_counts_one_control_counts_zero(self) -> None:
+        from temporal_engine.domain import InstrumentVersion
+
+        late_base = self._late_base()
+        # An instrument version at the same late stamp is never counted:
+        # it is not attributable to a single target.
+        late_instrument = InstrumentVersion(
+            version_id="base-inst", instrument_id="inst",
+            original_text="synthetic instrument", normalized_text=None,
+            legal_interval=late_base.legal_interval,
+            transaction=late_base.transaction, source_id="src",
+        )
+        # Direct door: the count is computed in ``commencement_of``.
+        direct_capped = commencement_of(
+            "p1", base_versions=[late_base, late_instrument], known_at=T1,
+        )
+        self.assertEqual(direct_capped.base_versions_after_ceiling, 1)
+        self.assertEqual(direct_capped.known_at_ceiling, T1)
+        direct_control = commencement_of(
+            "p1", base_versions=[late_base, late_instrument], known_at=T2,
+        )
+        self.assertEqual(direct_control.base_versions_after_ceiling, 0)
+
+        # Replay door, the reviewer example's own parameters.  The T1
+        # text operation and T1 known event are only the vehicle that
+        # makes replay record a ``p1`` commencement entry.
+        capped = replay_amendments(
+            base_versions=[late_base, late_instrument],
+            operations=[_text(recorded_at=T1)], provisions=prov(),
+            as_of_transaction=T2, recorded_at=T1,
+            commencements=[_known_event(recorded_at=T1)],
+        )
+        entry = {c.target_id: c for c in capped.commencement}["p1"]
+        self.assertEqual(entry.base_versions_after_ceiling, 1)
+        self.assertEqual(entry.known_at_ceiling, T1)
+
+        control = replay_amendments(
+            base_versions=[late_base, late_instrument],
+            operations=[_text(recorded_at=T1)], provisions=prov(),
+            as_of_transaction=T2,
+            commencements=[_known_event(recorded_at=T1)],
+        )
+        control_entry = {c.target_id: c for c in control.commencement}["p1"]
+        self.assertEqual(control_entry.base_versions_after_ceiling, 0)
+        self.assertEqual(control_entry.known_at_ceiling, T2)
+
+    def test_late_commencement_event_counts_on_same_reviewer_entry(self) -> None:
+        """Same reviewer scenario, plus a commencement event recorded
+        after the ceiling (T3): both cuts ride the one target entry.
+
+        ``test_item4_cut_event_and_fulfillment_are_counted`` already
+        pins ``commencement_events_after_ceiling == 1`` in its own
+        scenario; this pins the event count together with the new
+        base-version count on the reviewer-example entry."""
+        late_base = self._late_base()
+        events = [
+            _known_event(recorded_at=T1),
+            _known_event("e_late", recorded_at=T3),
+        ]
+        direct = commencement_of(
+            "p1", base_versions=[late_base], commencements=events,
+            known_at=T1,
+        )
+        self.assertEqual(direct.base_versions_after_ceiling, 1)
+        self.assertEqual(direct.commencement_events_after_ceiling, 1)
+
+        capped = replay_amendments(
+            base_versions=[late_base],
+            operations=[_text(recorded_at=T1)], provisions=prov(),
+            as_of_transaction=T2, recorded_at=T1, commencements=events,
+        )
+        entry = {c.target_id: c for c in capped.commencement}["p1"]
+        self.assertEqual(entry.base_versions_after_ceiling, 1)
+        self.assertEqual(entry.commencement_events_after_ceiling, 1)
+        self.assertEqual(entry.known_at_ceiling, T1)
+
+
 if __name__ == "__main__":
     unittest.main()

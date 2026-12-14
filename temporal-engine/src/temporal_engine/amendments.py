@@ -295,7 +295,7 @@ class CommencementResult:
     # None when no such event exists or none is representable.
     provisional_date: date | None = None
 
-    # STEP13 ceiling visibility (all four fields display-only; the verdict
+    # STEP13 ceiling visibility (all five fields display-only; the verdict
     # above already reflects the cut):
     # - ``known_at_ceiling``: the call's ``known_at`` cutoff itself
     #   (``None`` = no ceiling, open analysis).
@@ -312,11 +312,32 @@ class CommencementResult:
     #   of the ``ConditionFulfillment`` records passed in whose explicit
     #   ``recorded_at`` fell after the ceiling; undated fulfillments are
     #   not counted here -- they never verify, but not by this cut.
+    # - ``base_versions_after_ceiling``: target-scoped count of this
+    #   target's base ``ProvisionVersion`` records passed in that the
+    #   ceiling filtered out -- ``transaction.known_at(ceiling)`` is
+    #   ``False`` for an explicit ``transaction.recorded_at`` after the
+    #   ceiling (the same predicate as the replay base filter).  Base
+    #   ``InstrumentVersion`` records are not counted: an instrument
+    #   version is not attributable to a single target.
     # Every count is 0 when there is no ceiling.
+    # Counted cuts and the one cut that cannot occur: the four counts
+    # above report every truncation here -- operations, commencement
+    # events, condition fulfillments and base versions.  A DELAY
+    # overlay stamp above the ceiling cannot be built at all: the
+    # overlay stamp is ``max(delay stamp, candidate stamp)`` at
+    # ``amendments.py:2445``; a DELAY operation recorded after the
+    # ceiling is cut at ``amendments.py:2170`` (an undated operation's
+    # sort key only falls back to ``recorded_sys`` at
+    # ``amendments.py:2371``); a candidate's clamped implicit stamp
+    # never exceeds its predecessor's stamp (``amendments.py:1702``);
+    # and base versions are themselves filtered on the ceiling
+    # (``amendments.py:1829``) -- as pinned in the docstring of
+    # ``test_overlay_stamp_after_the_ceiling_is_impossible_by_construction``.
     known_at_ceiling: datetime | None = None
     operations_after_ceiling: int = 0
     commencement_events_after_ceiling: int = 0
     condition_fulfillments_after_ceiling: int = 0
+    base_versions_after_ceiling: int = 0
 
     @property
     def missing(self) -> bool:
@@ -1125,6 +1146,7 @@ def commencement_of(
     as_of_legal: date | None = None,
     known_at: datetime | None = None,
     fulfillments: Sequence[ConditionFulfillment] = (),
+    base_versions: Sequence[ProvisionVersion | InstrumentVersion] = (),
 ) -> CommencementResult:
     """Determine commencement status for ``target_id``.  Missing is explicit.
 
@@ -1135,6 +1157,14 @@ def commencement_of(
     ``known_at`` is the caller's system-time cutoff: events recorded after it
     are not known yet and contribute nothing; an event with unknown recorded
     time is missing, never "known".
+
+    ``base_versions``, when passed, feeds only the display-only
+    ``base_versions_after_ceiling`` count: this target's base
+    ``ProvisionVersion`` records the ceiling filtered out (explicit
+    transaction stamp after ``known_at``; the replay base filter's
+    predicate).  Base ``InstrumentVersion`` records are never counted
+    -- an instrument version is not attributable to a single target.
+    Omitting ``base_versions`` counts 0 and changes no verdict.
 
     ``KNOWN_WITH_UNKNOWN_COMMENCEMENT`` means a concrete date is known while at
     least one source is unknown; the date is the earliest known date and the
@@ -1168,6 +1198,24 @@ def commencement_of(
     )
     _condition_fulfillments_after_ceiling = _count_condition_fulfillments_after_ceiling(
         target_id, commencements, fulfillments, known_at
+    )
+    # Base versions cut by the ceiling (the same predicate as the replay
+    # base filter at the ``known_at(ceiling)`` check): a
+    # ``ProvisionVersion`` for this target whose explicit transaction
+    # stamp is after ``known_at``, so ``known_at(ceiling)`` is False.
+    # ``InstrumentVersion`` records are excluded -- not attributable
+    # to a single target.
+    _base_versions_after_ceiling = (
+        sum(
+            1
+            for _bv in base_versions
+            if isinstance(_bv, ProvisionVersion)
+            and _bv.provision_id == target_id
+            and not _bv.transaction.known_at(known_at)
+            and ensure_utc(_bv.transaction.recorded_at) > known_at
+        )
+        if known_at is not None
+        else 0
     )
 
     evidence_ids: list[str] = []
@@ -1372,6 +1420,7 @@ def commencement_of(
             operations_after_ceiling=_operations_after_ceiling,
             commencement_events_after_ceiling=_commencement_events_after_ceiling,
             condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
+            base_versions_after_ceiling=_base_versions_after_ceiling,
         )
 
     if known_dates:
@@ -1404,6 +1453,7 @@ def commencement_of(
                 operations_after_ceiling=_operations_after_ceiling,
                 commencement_events_after_ceiling=_commencement_events_after_ceiling,
                 condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
+            base_versions_after_ceiling=_base_versions_after_ceiling,
             )
         if as_of_legal is not None and chosen.value > as_of_legal:
             status = CommencementStatus.NOT_YET_COMMENCED
@@ -1426,6 +1476,7 @@ def commencement_of(
             operations_after_ceiling=_operations_after_ceiling,
             commencement_events_after_ceiling=_commencement_events_after_ceiling,
             condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
+            base_versions_after_ceiling=_base_versions_after_ceiling,
         )
 
     if npa_flag:
@@ -1445,6 +1496,7 @@ def commencement_of(
             operations_after_ceiling=_operations_after_ceiling,
             commencement_events_after_ceiling=_commencement_events_after_ceiling,
             condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
+            base_versions_after_ceiling=_base_versions_after_ceiling,
         )
 
     if conditional_flag:
@@ -1468,6 +1520,7 @@ def commencement_of(
             operations_after_ceiling=_operations_after_ceiling,
             commencement_events_after_ceiling=_commencement_events_after_ceiling,
             condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
+            base_versions_after_ceiling=_base_versions_after_ceiling,
         )
 
     if missing_flag:
@@ -1488,6 +1541,7 @@ def commencement_of(
             operations_after_ceiling=_operations_after_ceiling,
             commencement_events_after_ceiling=_commencement_events_after_ceiling,
             condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
+            base_versions_after_ceiling=_base_versions_after_ceiling,
         )
 
     return CommencementResult(
@@ -1507,6 +1561,7 @@ def commencement_of(
         operations_after_ceiling=_operations_after_ceiling,
         commencement_events_after_ceiling=_commencement_events_after_ceiling,
         condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
+        base_versions_after_ceiling=_base_versions_after_ceiling,
     )
 
 
@@ -1955,6 +2010,7 @@ def replay_amendments(
             as_of_legal=as_of_legal,
             known_at=ceiling,
             fulfillments=condition_records,
+            base_versions=base_versions,
         )
         commencement_results.append(res)
         return res
