@@ -960,6 +960,138 @@ class Step13ReviewItems3And4(unittest.TestCase):
         self.assertEqual(result.condition_fulfillments_after_ceiling, 0)
 
 
+class Step13CutoffRuleBuiltDirectly(unittest.TestCase):
+    """The cutoff rule itself, built directly through ``replay_amendments``.
+
+    Every input family -- base version, operation, DELAY overlay -- is
+    stamped on both sides of the call ceiling, and the whole result is
+    checked as a rule, not as one line executing: no version carries a
+    transaction stamp after the call ceiling, and a target whose inputs
+    were cut does not report ``EXACT``.
+
+    One family cannot be built any more: an overlay stamp above the
+    ceiling.  That state is now impossible by construction, and the
+    reason is pinned in the third test's docstring with file and line.
+    """
+
+    CEILING = T1   # 2024-01-01
+    AS_OF = T2     # 2024-02-01
+    BETWEEN = datetime(2024, 1, 15, tzinfo=UTC)  # CEILING < BETWEEN < AS_OF
+
+    def _assert_no_version_after(self, result, ceiling):
+        for version in result.versions:
+            self.assertLessEqual(
+                version.transaction.recorded_at, ceiling, version.version_id
+            )
+
+    def _late_base(self):
+        return replace(
+            base(), transaction=TransactionInterval(recorded_at=self.BETWEEN)
+        )
+
+    def test_base_stamp_takes_the_ceiling_and_a_cut_base_is_not_exact(self):
+        capped = replay_amendments(
+            base_versions=[self._late_base()], operations=[], provisions=prov(),
+            as_of_transaction=self.AS_OF, recorded_at=self.CEILING,
+        )
+        self._assert_no_version_after(capped, self.CEILING)
+        provision = capped.provision("p1")
+        self.assertIsNotNone(provision)
+        self.assertNotEqual(provision.uncertainty, UncertaintyStatus.EXACT)
+
+        control = replay_amendments(
+            base_versions=[self._late_base()], operations=[], provisions=prov(),
+            as_of_transaction=self.AS_OF,
+        )
+        control_provision = control.provision("p1")
+        self.assertIsNotNone(control_provision)
+        self.assertEqual(control_provision.uncertainty, UncertaintyStatus.EXACT)
+
+    def test_operation_and_overlay_stamps_never_exceed_the_ceiling(self):
+        text = _text(recorded_at=T3)
+        capped = replay_amendments(
+            base_versions=[base()], operations=[text], provisions=prov(),
+            as_of_transaction=self.AS_OF, recorded_at=self.CEILING,
+        )
+        self._assert_no_version_after(capped, self.CEILING)
+        statuses = {a.operation_id: a.status.value for a in capped.applications}
+        self.assertEqual(statuses["text"], "PENDING")
+
+        control = replay_amendments(
+            base_versions=[base()], operations=[text], provisions=prov(),
+            as_of_transaction=T3,
+        )
+        self._assert_no_version_after(control, T3)
+        control_statuses = {
+            a.operation_id: a.status.value for a in control.applications
+        }
+        self.assertEqual(control_statuses["text"], "APPLIED")
+
+        # DELAY overlay: the candidate is the retro op's version, stamped by
+        # its clamped predecessor; the overlay stamp is
+        # max(delay, candidate).  Capped at T2 the overlay is not built;
+        # without the smaller explicit ceiling it is.
+        retro = op(
+            "retro", date(2023, 1, 1), SYN + " retro",
+            otype=AmendmentOperationType.RETROACTIVE_EFFECT,
+            new_effective_date=date(2020, 6, 1), old_text="original",
+            recorded_at=None,
+        )
+        late_base = replace(
+            base(),
+            transaction=TransactionInterval(
+                recorded_at=datetime(2024, 2, 15, tzinfo=UTC)
+            ),
+        )
+        overlay_ops = [retro, _delay(T1)]
+        overlay_capped = replay_amendments(
+            base_versions=[late_base], operations=overlay_ops,
+            provisions=prov(), as_of_transaction=T3, recorded_at=T2,
+        )
+        self._assert_no_version_after(overlay_capped, T2)
+        # The base stamped between the ceiling and as_of_transaction grounds
+        # nothing: its stamp never appears in the result.
+        self.assertNotIn(
+            datetime(2024, 2, 15, tzinfo=UTC),
+            {v.transaction.recorded_at for v in overlay_capped.versions},
+        )
+
+        overlay_control = replay_amendments(
+            base_versions=[late_base], operations=overlay_ops,
+            provisions=prov(), as_of_transaction=T3,
+        )
+        self._assert_no_version_after(overlay_control, T3)
+        self.assertIn("base-p1", {v.version_id for v in overlay_control.versions})
+
+    def test_overlay_stamp_after_the_ceiling_is_impossible_by_construction(self):
+        """Why no input can make the overlay stamp exceed the ceiling.
+
+        The overlay stamp is ``max(delay stamp, candidate stamp)`` at
+        ``amendments.py:2389``.  Both components are bounded by the
+        ceiling before that line: a DELAY operation with an explicit
+        ``recorded_at`` after the ceiling is cut at
+        ``amendments.py:2114`` (and its sort key falls back to
+        ``recorded_sys`` only for an undated operation,
+        ``amendments.py:2315``); a candidate version stamp is either the
+        operation's own explicit stamp, already cut by the same loop, or
+        a clamped implicit stamp that can never exceed its predecessor's
+        stamp (``amendments.py:1647``); and base versions themselves are
+        filtered on the ceiling (``amendments.py:1774``).  So a stamp
+        above the ceiling would need a visible base above the ceiling.
+        This test builds the closest case -- a DELAY known at the
+        ceiling over a base that is not -- and asserts the rule holds.
+        """
+        capped = replay_amendments(
+            base_versions=[self._late_base()], operations=[_delay(T1)],
+            provisions=prov(),
+            as_of_transaction=self.AS_OF, recorded_at=self.CEILING,
+        )
+        self._assert_no_version_after(capped, self.CEILING)
+        ids = {v.version_id for v in capped.versions}
+        self.assertNotIn("p1@delay", ids)
+        self.assertNotIn("p1@delay-predecessor", ids)
+
+
 class Step13BaseVersionsFilteredByCeiling(unittest.TestCase):
     """PR #3 review item 2, expert ruling option 1 (filter on the ceiling).
 
