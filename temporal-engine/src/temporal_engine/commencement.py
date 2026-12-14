@@ -233,3 +233,54 @@ def commencement_gate(
         chosen = max(known_dates, key=lambda d: d.value or date.min)
         return CommencementStatus.KNOWN_COMMENCED, chosen, (max(known_recorded) if known_recorded else None)
     return None, None, None
+
+
+def commencement_events_after_ceiling(
+    target_id: str,
+    commencements: Sequence[CommencementEvent],
+    known_at: datetime | None,
+) -> int:
+    """This target's commencement events that ``known_at`` cut.
+
+    One opinion on the cut, shared by ``commencement_of``, the version
+    selector and the query door, so a count shown at one door can never
+    disagree with the gate that produced the same verdict.  The cut is the
+    gate's own strict ``>``: a record recorded exactly at ``known_at`` is
+    known.  A record with no ``recorded_at`` is not counted -- the count
+    reports records the ceiling hid, not records that never carried a
+    system time.  No ceiling (``None``) cuts nothing.
+    """
+    if known_at is None:
+        return 0
+    return sum(
+        1
+        for ev in commencements
+        if ev.target_id == target_id
+        and ev.recorded_at is not None
+        and ensure_utc(ev.recorded_at) > known_at
+    )
+
+
+def condition_fulfillments_after_ceiling(
+    target_id: str,
+    commencements: Sequence[CommencementEvent],
+    fulfillments: Sequence[ConditionFulfillment],
+    known_at: datetime | None,
+) -> int:
+    """This target's condition fulfillments that ``known_at`` cut.
+
+    Scoped through the target's own events (``condition_event_id``), the
+    scope the gate uses: another target's fulfillment never inflates this
+    count.  Same strict ``>`` cut, same treatment of a missing
+    ``recorded_at``, and no ceiling (``None``) cuts nothing.
+    """
+    if known_at is None:
+        return 0
+    target_event_ids = {ev.event_id for ev in commencements if ev.target_id == target_id}
+    return sum(
+        1
+        for record in fulfillments
+        if record.condition_event_id in target_event_ids
+        and record.recorded_at is not None
+        and ensure_utc(record.recorded_at) > known_at
+    )

@@ -18,8 +18,11 @@ Guarantees
   also enters the call's unified known-at ceiling (``min`` with
   ``as_of_transaction`` when both are present), and every known-at
   question in the call -- base-version visibility included -- is judged
-  at that ceiling (``None`` = no ceiling).  Reconstructed versions are
-  stamped at the explicit system time; nothing calls ``utc_now()``.
+  at that ceiling (``None`` = no ceiling).  No version in a result is
+  ever stamped after the call's ceiling: a reconstructed version takes
+  the explicit system time, and a baseline synthesized for a registered
+  provision that carries no version takes it clamped to the ceiling.
+  Nothing calls ``utc_now()``.
 * **Invalid targets are reported, never silently dropped.**  Operations whose
   ``target_id`` names no known provision/instrument, or that lack required
   payload, get ``ExecutionStatus.INVALID`` + ``ValidationStatus.INVALID``.
@@ -89,15 +92,20 @@ from .domain import (
 from .commencement import (
     COMMENCEMENT_TYPES as _COMMENCEMENT_TYPES,
     CommencementStatus,
+    commencement_events_after_ceiling as _count_commencement_events_after_ceiling,
     commencement_gate as _commencement_gate,
+    condition_fulfillments_after_ceiling as _count_condition_fulfillments_after_ceiling,
     legal_date_kind as _legal_date_kind,
     verified_condition_event_ids,
 )
 from .corrections import (
     Conflict,
     Correction,
+    CorrectionResolution,
     _merge_correction,
     apply_corrections,
+    correct_operation,
+    resolve_corrections,
 )
 from .security import Approval, ApprovalRequiredError
 from .storage import commencement_events_for, condition_fulfillments_for
@@ -133,9 +141,13 @@ __all__ = [
     "ValidationIssue",
     "OperationApplication",
     "AppliedOperation",
+    "Conflict",
+    "Correction",
+    "CorrectionResolution",
     "CommencementResult",
     "ReplayedProvision",
     "ReplayResult",
+    "REPLAY_EPOCH",
     "replay_amendments",
     "replay",
     "replay_operations",
@@ -143,8 +155,13 @@ __all__ = [
     "apply_operation",
     "apply_operations",
     "apply_amendment",
+    "apply_corrections",
+    "resolve_corrections",
+    "correct_operation",
     "order_operations",
     "sort_operations",
+    "operation_sort_key",
+    "effective_order_date",
     "detect_conflicts",
     "validate_operation",
     "is_valid_operation",
@@ -1144,26 +1161,13 @@ def commencement_of(
     # target's commencement events, and this target's conditioned events'
     # fulfillment records, each with an explicit ``recorded_at`` after
     # ``known_at`` -- the same strict-``>`` cut the gate applies above.
-    _commencement_events_after_ceiling = (
-        sum(
-            1
-            for _ev in commencements
-            if _ev.target_id == target_id and _ev.recorded_at is not None
-            and ensure_utc(_ev.recorded_at) > known_at
-        )
-        if known_at is not None
-        else 0
+    # One opinion on the cut, in .commencement: the selector and the query
+    # door call the same two functions, so the doors cannot disagree.
+    _commencement_events_after_ceiling = _count_commencement_events_after_ceiling(
+        target_id, commencements, known_at
     )
-    _target_event_ids = {e.event_id for e in commencements if e.target_id == target_id}
-    _condition_fulfillments_after_ceiling = (
-        sum(
-            1
-            for _ful in fulfillments
-            if _ful.condition_event_id in _target_event_ids and _ful.recorded_at is not None
-            and ensure_utc(_ful.recorded_at) > known_at
-        )
-        if known_at is not None
-        else 0
+    _condition_fulfillments_after_ceiling = _count_condition_fulfillments_after_ceiling(
+        target_id, commencements, fulfillments, known_at
     )
 
     evidence_ids: list[str] = []
@@ -1839,7 +1843,16 @@ def replay_amendments(
     # register provisions with no version (known targets but no baseline text)
     for p in provisions:
         if p.provision_id not in states:
-            base = _version_from_base_proposal(p, recorded_at=recorded_sys, source_id="")
+            # PR #3 review item 4: the synthesized baseline is stamped at the
+            # call's system time, clamped to the unified ceiling.  Unclamped it
+            # put a version stamped after the ceiling into the result whenever
+            # recorded_at was later than as_of_transaction -- the one state that
+            # broke the rule the invariant test declares.
+            base = _version_from_base_proposal(
+                p,
+                recorded_at=recorded_sys if ceiling is None else min(recorded_sys, ceiling),
+                source_id="",
+            )
             st = _ProvisionState(
                 provision_id=p.provision_id,
                 instrument_id=p.instrument_id,
@@ -2389,6 +2402,21 @@ def replay_amendments(
             _overlay_recorded = max(_delay_recorded, _candidate.transaction.recorded_at)
             # STEP13 fifth visibility check: the overlay stamp takes the
             # same unified ceiling as the other four checks, not as_of_t.
+            #
+            # PR #3 review item 3: this cut is unreachable defence, kept
+            # fail-closed rather than deleted.  Every component of
+            # ``_overlay_recorded`` is at or under the ceiling before this
+            # line: ``_delay_recorded`` is the DELAY's own ``recorded_at``
+            # (cut above in this loop when it is after the ceiling) or the
+            # ceiling itself when it has none; ``_candidate`` is a version in
+            # this target's chain, so either an operation-produced version
+            # (stamped at its own recorded_at, already cut, or clamped to its
+            # predecessor and therefore inductively under the ceiling) or a
+            # base version, which is filtered on the ceiling before replay
+            # starts.  No reachable input reaches it, so no test can drive
+            # it; it stays as the last guard if that chain of reasons is
+            # ever broken.  Pinned in tests/test_step13_cutoff_parity.py,
+            # Step13CutoffRuleBuiltDirectly.
             if ceiling is not None and _overlay_recorded > ceiling:
                 continue
             _delay_evidence = _op_evidence(_delay_op)

@@ -63,7 +63,13 @@ from .domain import (
     ensure_utc,
     utc_now,
 )
-from .commencement import COMMENCEMENT_TYPES, CommencementStatus, commencement_gate
+from .commencement import (
+    COMMENCEMENT_TYPES,
+    CommencementStatus,
+    commencement_events_after_ceiling,
+    commencement_gate,
+    condition_fulfillments_after_ceiling,
+)
 
 __all__ = [
     # re-exported public domain primitives
@@ -629,6 +635,15 @@ class VersionSelection:
     # replay/selector cutoff difference is visible in the output itself.
     known_at_ceiling: datetime | None = None
     operations_after_ceiling: int = 0
+    # PR #3 review item 1: the same ceiling, the same strict cut, at the two
+    # event doors -- how many of this target's commencement events, and how
+    # many fulfillment records of this target's conditioned events, were
+    # recorded after it.  Display only, never a verdict input, exactly like
+    # ``operations_after_ceiling``: the door shows what the ceiling cut so a
+    # caller can see the gap instead of reading a bare EXACT.  0 without a
+    # ceiling, and 0 when the selection has no target to scope to.
+    commencement_events_after_ceiling: int = 0
+    condition_fulfillments_after_ceiling: int = 0
 
     @property
     def is_exact(self) -> bool:
@@ -1114,6 +1129,18 @@ def version_at(
         if t is not None
         else 0
     )
+    # The event half of the same cut, scoped to the identifier under
+    # selection (``None`` has no target, so there is nothing to scope to).
+    _commencement_events_after_ceiling = (
+        commencement_events_after_ceiling(identifier, commencements, t)
+        if identifier is not None
+        else 0
+    )
+    _condition_fulfillments_after_ceiling = (
+        condition_fulfillments_after_ceiling(identifier, commencements, fulfillments, t)
+        if identifier is not None
+        else 0
+    )
 
     # Resolve explicit legal time.
     legal_unknown = False
@@ -1153,6 +1180,8 @@ def version_at(
             reason="legal date is unknown; cannot decide which version is in force",
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     unknown_candidates: list[ProvisionVersion | InstrumentVersion] = []
@@ -1210,6 +1239,8 @@ def version_at(
             reason=reason,
             known_at_ceiling=_known_at_ceiling,
             operations_after_ceiling=_operations_after_ceiling,
+            commencement_events_after_ceiling=_commencement_events_after_ceiling,
+            condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
         )
 
     if axis == TemporalAxis.SYSTEM_TRANSACTION_TIME:
@@ -1391,6 +1422,8 @@ def version_at(
         reason="ok" if uncertainty == UncertaintyStatus.EXACT else uncertainty.value,
         known_at_ceiling=_known_at_ceiling,
         operations_after_ceiling=_operations_after_ceiling,
+        commencement_events_after_ceiling=_commencement_events_after_ceiling,
+        condition_fulfillments_after_ceiling=_condition_fulfillments_after_ceiling,
     )
 
 

@@ -41,7 +41,7 @@ from temporal_engine.domain import (
 )
 from temporal_engine.query import TemporalQueryEngine
 from temporal_engine.storage import SQLiteStorage, commencement_events_for
-from temporal_engine.temporal import commencement_uncertainty, provision_at
+from temporal_engine.temporal import REPLAY_EPOCH, commencement_uncertainty, provision_at
 
 from step08_scenarios import CONFLICTING, REC, SYN, T1, T2, T3, UNKNOWN, base, event, op, prov
 from test_step10_wiring import _seed_chain
@@ -970,8 +970,13 @@ class Step13CutoffRuleBuiltDirectly(unittest.TestCase):
     were cut does not report ``EXACT``.
 
     One family cannot be built any more: an overlay stamp above the
-    ceiling.  That state is now impossible by construction, and the
-    reason is pinned in the third test's docstring with file and line.
+    ceiling.  That state is impossible by construction, and the reason is
+    pinned in the third test's docstring with file and line; the cut that
+    would catch it is kept in ``amendments`` as unreachable defence, marked
+    as such in the code.  The overlay family itself IS built here -- see
+    ``test_overlay_family_is_built_and_stamped_at_or_under_the_ceiling``;
+    an earlier version of this class asserted the overlay rule without ever
+    materialising an overlay, so the stamp line was never evaluated in it.
     """
 
     CEILING = T1   # 2024-01-01
@@ -1063,23 +1068,113 @@ class Step13CutoffRuleBuiltDirectly(unittest.TestCase):
         self._assert_no_version_after(overlay_control, T3)
         self.assertIn("base-p1", {v.version_id for v in overlay_control.versions})
 
+    def test_overlay_family_is_built_and_stamped_at_or_under_the_ceiling(self):
+        """PR #3 review item 3: the overlay family is actually built here.
+
+        The DELAY overlay stamp line was evaluated zero times in this class
+        before this test: the earlier "overlay control" only asserted that
+        the base version survived, because its undated retro operation is
+        PENDING at the ceiling and so never becomes a candidate.  This case
+        gives the retro operation an explicit stamp, which makes the
+        candidate real, and builds the overlay.
+        """
+        between = datetime(2024, 2, 15, tzinfo=UTC)
+        retro = op(
+            "retro", date(2023, 1, 1), SYN + " retro",
+            otype=AmendmentOperationType.RETROACTIVE_EFFECT,
+            new_effective_date=date(2020, 6, 1), old_text="original",
+            recorded_at=T1,
+        )
+        built = replay_amendments(
+            base_versions=[base()], operations=[retro, _delay(between)],
+            provisions=prov(), as_of_transaction=T3, recorded_at=T3,
+        )
+        ids = {v.version_id for v in built.versions}
+        self.assertIn("p1@retro", ids)
+        self.assertIn("p1@delay", ids)
+        self.assertIn("p1@delay-predecessor", ids)
+        overlay = next(v for v in built.versions if v.version_id == "p1@delay")
+        self.assertEqual(overlay.transaction.recorded_at, between)
+        self._assert_no_version_after(built, T3)
+
+        # Same inputs under the smaller explicit ceiling T2: the DELAY is cut
+        # before the stamp comparison, so no overlay is materialised.
+        capped = replay_amendments(
+            base_versions=[base()], operations=[retro, _delay(between)],
+            provisions=prov(), as_of_transaction=T3, recorded_at=T2,
+        )
+        self.assertNotIn("p1@delay", {v.version_id for v in capped.versions})
+        self.assertNotIn("p1@delay-predecessor", {v.version_id for v in capped.versions})
+        self._assert_no_version_after(capped, T2)
+
+        # Strict boundary: a DELAY recorded exactly at the ceiling is known,
+        # so the overlay is built and stamped at the ceiling, not cut.
+        at_ceiling = replay_amendments(
+            base_versions=[base()], operations=[retro, _delay(T2)],
+            provisions=prov(), as_of_transaction=T3, recorded_at=T2,
+        )
+        self.assertIn("p1@delay", {v.version_id for v in at_ceiling.versions})
+        boundary = next(v for v in at_ceiling.versions if v.version_id == "p1@delay")
+        self.assertEqual(boundary.transaction.recorded_at, T2)
+        self._assert_no_version_after(at_ceiling, T2)
+
+    def test_synthesized_base_stamp_is_clamped_to_the_ceiling(self):
+        """PR #3 review item 4: the synthesized baseline takes the ceiling.
+
+        A provision registered with no version gets a synthesized
+        ``<id>@base`` stamped at the call's system time.  With
+        ``recorded_at`` later than ``as_of_transaction`` that stamp landed
+        ABOVE the ceiling -- the one state in which the rule this class
+        declares failed, and the state the old docstring of the third test
+        below claimed could not exist.
+        """
+        ceiling = self.AS_OF   # min(as_of_transaction T2, recorded_at T3)
+        result = replay_amendments(
+            base_versions=[], operations=[], provisions=prov(),
+            as_of_transaction=self.AS_OF, recorded_at=T3,
+        )
+        self._assert_no_version_after(result, ceiling)
+        stamped = {v.version_id: v.transaction.recorded_at for v in result.versions}
+        self.assertEqual(stamped["p1@base"], ceiling)
+        provision = result.provision("p1")
+        self.assertIsNotNone(provision)
+        self.assertEqual(provision.uncertainty, UncertaintyStatus.MISSING_BASELINE_TEXT)
+
+        # Control: with no cutoff at all there is no ceiling to clamp to, and
+        # the synthesized stamp is the replay epoch, exactly as before.
+        open_call = replay_amendments(
+            base_versions=[], operations=[], provisions=prov(),
+        )
+        self.assertEqual(
+            {v.version_id: v.transaction.recorded_at for v in open_call.versions}["p1@base"],
+            REPLAY_EPOCH,
+        )
+
     def test_overlay_stamp_after_the_ceiling_is_impossible_by_construction(self):
         """Why no input can make the overlay stamp exceed the ceiling.
 
         The overlay stamp is ``max(delay stamp, candidate stamp)`` at
-        ``amendments.py:2389``.  Both components are bounded by the
+        ``amendments.py:2402``.  Both components are bounded by the
         ceiling before that line: a DELAY operation with an explicit
         ``recorded_at`` after the ceiling is cut at
-        ``amendments.py:2114`` (and its sort key falls back to
+        ``amendments.py:2336`` (and its sort key falls back to
         ``recorded_sys`` only for an undated operation,
-        ``amendments.py:2315``); a candidate version stamp is either the
+        ``amendments.py:2328``); a candidate version stamp is either the
         operation's own explicit stamp, already cut by the same loop, or
         a clamped implicit stamp that can never exceed its predecessor's
-        stamp (``amendments.py:1647``); and base versions themselves are
-        filtered on the ceiling (``amendments.py:1774``).  So a stamp
+        stamp (``amendments.py:1651``); and base versions themselves are
+        filtered on the ceiling (``amendments.py:1778``).  So a stamp
         above the ceiling would need a visible base above the ceiling.
         This test builds the closest case -- a DELAY known at the
-        ceiling over a base that is not -- and asserts the rule holds.
+        ceiling over a base that is not -- and asserts the rule holds.  The
+        overlay family itself is built, not merely reasoned about, in
+        ``test_overlay_family_is_built_and_stamped_at_or_under_the_ceiling``.
+
+        The cut is kept in the code as unreachable defence and labelled so
+        there, rather than deleted: if any of those three bounds is ever
+        broken, the cut is the last guard that keeps a version stamped after
+        the ceiling out of the result.  No input reaches it, so no test can
+        drive it; that is a property of the bounds, not an untested path.
         """
         capped = replay_amendments(
             base_versions=[self._late_base()], operations=[_delay(T1)],
@@ -1090,6 +1185,101 @@ class Step13CutoffRuleBuiltDirectly(unittest.TestCase):
         ids = {v.version_id for v in capped.versions}
         self.assertNotIn("p1@delay", ids)
         self.assertNotIn("p1@delay-predecessor", ids)
+
+
+class Step13QueryDoorEventCounters(unittest.TestCase):
+    """PR #3 review item 1: the query door shows what the ceiling cut.
+
+    ``TemporalQueryEngine`` answered ``EXACT`` with a zero counter while a
+    commencement event or a condition fulfilment recorded after the
+    transaction time had been cut by the gate: the door showed the
+    operations cut and nothing else.  Both counts now ride the same ceiling
+    and the same strict ``>`` cut, computed by one shared function, so the
+    replay door, the selector and the query door cannot disagree.
+    """
+
+    CEILING = T2
+
+    def _sources(self):
+        """Two records known at the ceiling, two the ceiling cuts."""
+        known = _known_event(recorded_at=T1)       # the gate keeps a date
+        conditioned = _cond_event(recorded_at=T1)  # resolved by f1 below
+        cut_event = event("e_late", LegalDate.known(KNOWN_DATE), recorded_at=T3)
+        cut_fulfillment = ConditionFulfillment(
+            fulfillment_id="f_late", condition_event_id="e_cond",
+            fulfilled_at=LegalDate.known(date(2020, 4, 1)), evidence_id="ev",
+            source_amendment_id="amd", recorded_at=T3,
+        )
+        return [known, conditioned, cut_event], [_fulfillment(T1), cut_fulfillment]
+
+    def test_door_counts_a_cut_event_and_a_cut_fulfillment_and_stays_exact(self) -> None:
+        events, fulfillments = self._sources()
+        result = _engine((), events, fulfillments, txn=self.CEILING)
+        self.assertEqual(result.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(result.known_at_ceiling, self.CEILING)
+        self.assertEqual(result.commencement_events_after_ceiling, 1)
+        self.assertEqual(result.condition_fulfillments_after_ceiling, 1)
+
+        # The selector carries the same counts, so the door is not keeping a
+        # second opinion.
+        selection = provision_at(
+            [base()], "p1", LEGAL, self.CEILING,
+            commencements=events, fulfillments=fulfillments,
+        )
+        self.assertEqual(selection.known_at_ceiling, self.CEILING)
+        self.assertEqual(selection.commencement_events_after_ceiling, 1)
+        self.assertEqual(selection.condition_fulfillments_after_ceiling, 1)
+
+        # And the replay door agrees on the same inputs.
+        replay = commencement_of(
+            "p1", operations=(), commencements=events,
+            known_at=self.CEILING, fulfillments=fulfillments,
+        )
+        self.assertEqual(replay.commencement_events_after_ceiling, 1)
+        self.assertEqual(replay.condition_fulfillments_after_ceiling, 1)
+
+    def test_no_ceiling_and_a_clean_ceiling_count_nothing(self) -> None:
+        events, fulfillments = self._sources()
+        open_door = _engine((), events, fulfillments, txn=None)
+        self.assertIsNone(open_door.known_at_ceiling)
+        self.assertEqual(open_door.commencement_events_after_ceiling, 0)
+        self.assertEqual(open_door.condition_fulfillments_after_ceiling, 0)
+
+        clean_events = [_known_event(recorded_at=T1), _cond_event(recorded_at=T1)]
+        clean = _engine((), clean_events, [_fulfillment(T1)], txn=self.CEILING)
+        self.assertEqual(clean.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(clean.commencement_events_after_ceiling, 0)
+        self.assertEqual(clean.condition_fulfillments_after_ceiling, 0)
+
+    def test_another_targets_cut_records_do_not_inflate_the_count(self) -> None:
+        events, fulfillments = self._sources()
+        events.append(
+            event("e_p2_late", LegalDate.known(KNOWN_DATE), recorded_at=T3, target_id="p2")
+        )
+        result = _engine((), events, fulfillments, txn=self.CEILING)
+        self.assertEqual(result.commencement_events_after_ceiling, 1)
+        self.assertEqual(result.condition_fulfillments_after_ceiling, 1)
+
+    def test_storage_backed_door_states_its_limit(self) -> None:
+        """A storage-backed engine reports 0, and that is the documented
+        limit: storage is the one event authority, its fetch pushes the
+        cutoff into SQL (a pinned invariant), so it cannot see the records
+        it cut.  The count is exact where the engine holds the event
+        context in memory; this test pins the limit rather than leaving it
+        to be discovered as a wrong number."""
+        storage = SQLiteStorage(":memory:")
+        self.addCleanup(storage.close)
+        _seed_chain(storage.connection)
+        storage.append_provision_version(base())
+        storage.append_commencement_event(_known_event(recorded_at=T1))
+        storage.append_commencement_event(
+            event("e_late", LegalDate.known(KNOWN_DATE), recorded_at=T3)
+        )
+        result = _engine((), storage=storage, txn=self.CEILING)
+        self.assertEqual(result.uncertainty, UncertaintyStatus.EXACT)
+        self.assertEqual(result.known_at_ceiling, self.CEILING)
+        self.assertEqual(result.commencement_events_after_ceiling, 0)
+        self.assertEqual(result.condition_fulfillments_after_ceiling, 0)
 
 
 class Step13BaseVersionsFilteredByCeiling(unittest.TestCase):
