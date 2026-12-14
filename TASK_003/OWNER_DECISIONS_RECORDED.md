@@ -21,16 +21,16 @@ The twelve remain in force exactly as written. Every one of them is a restrictio
 
 | # | Category | Decision recorded (recommended default adopted) | Effect |
 |---|---|---|---|
-| 1 | `OD-SRC` | Official primary source is authoritative for text; pinned `lexifina` is the working corpus; `LawCodex` evaluation-only; **`Option B` (Ready Data + Gap Filling) adopted finally**; LawVM optional POC, never mandatory | Stage 5 "Approved Technical Roadmap" approved with documented deferrals |
+| 1 | `OD-SRC` | Official primary source is authoritative for text; pinned `lexifina` is the working corpus; `LawCodex` evaluation-only; **`Option B` (Ready Data + Gap Filling) adopted finally**; LawVM optional POC, never mandatory | Stage 5 "Approved Technical Roadmap" recorded as approved with documented deferrals |
 | 2 | `OD-RIGHTS` | No production reuse of any source until per-source rights evidence; `REUSE_PROHIBITED` cannot be overridden; no blanket rights | Rights blocks stay until documents are supplied |
 | 3 | `OD-DATA` | No paywall bypass, no scraping, no credentials; owner supplies approved providers; start with constitution + LawCodex evaluation | Awaits a provider named by the owner |
 | 4 | `OD-EG` | Coverage order: Constitution → key codes → amendments and regulations → caselaw once a trustworthy source exists | Fixes the stage 6 priority order |
-| 5 | `OD-TIME` | Adopt implemented temporal policies: half-open UTC bitemporal boundaries, unknown-date policy, no silent conflict resolution, append-only corrections; historical period scope decided when data arrives | Reference temporal model approved |
+| 5 | `OD-TIME` | Adopt implemented temporal policies: half-open UTC bitemporal boundaries, unknown-date policy, no silent conflict resolution, append-only corrections; historical period scope decided when data arrives | Reference temporal model recorded as approved |
 | 6 | `OD-AUTH` | `OFFICIAL_PRIMARY` required for authenticity claims; SHA-256 + preserved original (implemented); human review required before any production authenticity claim; no OCR accuracy claims | Authenticity bar fixed |
-| 7 | `OD-DB` | SQLite as the reference store; production DB choice (e.g. Postgres) deferred until scale evidence exists; append-only + audit as implemented; **no production deployment now** | Reference storage approved; deployment stays blocked |
-| 8 | `OD-RET` | Originals always retained, no history rewrite; immutable original archive; retention durations set when real data arrives | No-erase policy approved |
+| 7 | `OD-DB` | SQLite as the reference store; production DB choice (e.g. Postgres) deferred until scale evidence exists; append-only + audit as implemented; **no production deployment now** | Reference storage recorded as approved; deployment stays blocked |
+| 8 | `OD-RET` | Originals always retained, no history rewrite; immutable original archive; retention durations set when real data arrives | No-erase policy recorded as approved |
 | 9 | `OD-SEC` | Production authentication, tenant isolation and monitoring deferred; external approval required before any real ingestion; no production security claim before independent review | Approval gate stays |
-| 10 | `OD-API` | Standalone REST/OpenAPI only; RAG/DeepVerifier/8Giga integration only after the stage 13 gate plus explicit owner approval; no legal opinion generation | Integration boundary approved |
+| 10 | `OD-API` | Standalone REST/OpenAPI only; RAG/DeepVerifier/8Giga integration only after the stage 13 gate plus explicit owner approval; no legal opinion generation | Integration boundary recorded as approved |
 | 11 | `OD-PERF` | No invented readiness numbers, no SLAs; benchmarks only with real data at scale | Numeric claims remain forbidden |
 | 12 | `OD-LEGAL` | Human/legal review required before any production legal output; conflicts `RESOLVED_BY_OWNER`; no correctness claim without real evidence | Review gate fixed |
 
@@ -69,7 +69,7 @@ Recorded as owner-confirmed, from the prompt cited above; no verbatim owner text
 1. Legal/intellectual materials were researched and downloaded by the owner.
 2. Owner-identified sources are official sources and publicly accessible.
 3. Owner can supply source URLs, original documents, and additional evidence when required.
-4. This owner statement is preserved as **provenance + owner attestation**; it is **not** a substitute for recording source identity, publication, applicable terms, and evidence.
+4. This recorded owner selection is preserved as **provenance + recorded attestation**, with no verbatim owner text on file; it is **not** a substitute for recording source identity, publication, applicable terms, and evidence.
 5. **Public accessibility and official publication do NOT imply unrestricted commercial reuse.**
 6. **Absence of a separate licence document does NOT imply permanent/irreversible `REUSE_PROHIBITED`.**
 7. **Source-by-source** rights assessment with evidence, scope, applicable period, conditions, reviewer decision.
