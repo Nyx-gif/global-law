@@ -19,10 +19,13 @@ from __future__ import annotations
 import unittest
 from datetime import date, datetime, timezone
 
-from temporal_engine.amendments import replay_amendments
+from temporal_engine.amendments import commencement_of, replay_amendments
+from temporal_engine.commencement import CommencementStatus, commencement_gate
 from temporal_engine.domain import (
     AmendmentOperationType,
     ConflictStatus,
+    DateKnowledge,
+    LegalDate,
     UncertaintyStatus,
 )
 from temporal_engine.query import TemporalQueryEngine
@@ -73,6 +76,57 @@ class Pr3CommencementRuling(unittest.TestCase):
                                  UncertaintyStatus.UNRESOLVED_AMENDMENT)
                 self.assertEqual(result.conflict_status,
                                  ConflictStatus.CONFLICTING_SOURCES)
+
+    def test_gate_reports_the_conflict_commencement_of_reports(self) -> None:
+        """The gate may not claim a settled commencement the sources dispute.
+
+        Same shared inputs as the ruling above: commencement event
+        2021-03-01 against SET_EFFECTIVE_DATE 2021-09-01.  On 4f45dd00 the
+        gate answers KNOWN_COMMENCED with 2021-09-01 while commencement_of
+        answers CONFLICTING with no date.  The gate now reports CONFLICTING
+        too, and keeps the latest safe date, because the text still has to
+        land somewhere; the verdict is what refuses certainty.
+        """
+        ops = [
+            op("a1", date(2021, 1, 1), "amended", recorded_at=TREC, old_text="original"),
+            op("s1", date(2021, 2, 1), None,
+               otype=AmendmentOperationType.SET_EFFECTIVE_DATE,
+               recorded_at=TREC, new_effective_date=date(2021, 9, 1)),
+        ]
+        events = [_ev("e1", d=date(2021, 3, 1), recorded=TREC)]
+
+        gate_status, gate_date, _recorded = commencement_gate(
+            "p1", ops, events, known_at=TREC)
+        self.assertEqual(gate_status, CommencementStatus.CONFLICTING)
+        self.assertIsNotNone(gate_date)
+        self.assertEqual(gate_date.value, date(2021, 9, 1))
+        self.assertEqual(gate_date.knowledge, DateKnowledge.KNOWN)
+
+        reference = commencement_of(
+            "p1", commencements=events, operations=ops, known_at=TREC)
+        self.assertEqual(reference.status, CommencementStatus.CONFLICTING)
+        self.assertIsNone(reference.commencement_date.value)
+        self.assertEqual(gate_status, reference.status)
+
+        # Controls: the conflict is about disagreeing dates, not about
+        # counting sources.  Sequential SET/DELAY dates never dispute each
+        # other, and one source alone is not a dispute.
+        delays = [
+            op("d-early", date(2021, 1, 1), None,
+               otype=AmendmentOperationType.DELAY_COMMENCEMENT,
+               recorded_at=TREC, new_effective_date=date(2023, 1, 1)),
+            op("d-late", date(2021, 1, 1), None,
+               otype=AmendmentOperationType.DELAY_COMMENCEMENT,
+               recorded_at=TREC, new_effective_date=date(2024, 1, 1)),
+        ]
+        self.assertEqual(
+            commencement_gate("p1", delays, [], known_at=TREC)[:2],
+            (CommencementStatus.KNOWN_COMMENCED, LegalDate.known(date(2024, 1, 1))),
+        )
+        self.assertEqual(
+            commencement_gate("p1", [], events, known_at=TREC)[0],
+            CommencementStatus.KNOWN_COMMENCED,
+        )
 
     def test_engine_decides_in_force_exactly_on_start_day(self) -> None:
         ops = [op("a1", date(2021, 1, 1), "amended", recorded_at=TREC,
