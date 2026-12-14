@@ -1,0 +1,55 @@
+# TASK 003-A: minimal safe CI for the standalone temporal-legal engine.
+# No secrets, no network, no deployment, no production data import.
+# Existing repo-level CI (checks.yml / monitor.yml) is untouched.
+name: temporal-engine
+
+on:
+  pull_request:
+    branches: [main, work/temporal-engine-foundation]
+  push:
+    branches: [main, work/temporal-engine-foundation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  temporal-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: temporal-engine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          # Test the PR's own head tree, not the merge of head into base: with the default
+          # ref, actions/checkout follows the merge ref, so a green run attributes a merged
+          # result to the head SHA. `|| github.sha` keeps push and workflow_dispatch runs on
+          # the pushed/selected commit, where there is no pull_request payload.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # No dependencies to install: stdlib-only package.
+
+      - name: Engine tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests
+
+      - name: Byte-compile
+        run: python -m compileall -q src tests
+
+      - name: OpenAPI contract consistency
+        env:
+          PYTHONPATH: src
+        run: >-
+          python -m unittest
+          tests.test_api_authorization.OpenApiConsistencyTests
+          tests.test_query_api.QueryApiTests.test_api_versioned_contract_and_openapi
