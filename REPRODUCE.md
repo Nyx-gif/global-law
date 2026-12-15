@@ -8,9 +8,9 @@ replaced. Up to 29 October 2026 it was rebuilt from scratch by a script, whose r
 
 ```sh
 git clone https://github.com/lexifina/global-law && cd global-law
-python tools/verify.py                       # since the last clean run: every submodule has its .gitmodules entry
-python tools/verify.py --full                # every commit (about 45 s)
-python tools/verify.py --remote              # and every pin is on its repository's main and moved only forward
+python tools/verify.py --check               # since the last clean run: every submodule has its .gitmodules entry
+python tools/verify.py --check --full        # every commit (about 45 s)
+python tools/verify.py --check --remote      # and every pin is on its repository's main and moved only forward
                                              # (first run about 4 minutes and 560 MB in .git/global-law-verify;
                                              # later runs check only what came after the last clean run)
 python tools/describe.py --check             # manifest.json and the jurisdiction.json files match the tree
