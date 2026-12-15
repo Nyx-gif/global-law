@@ -1,4 +1,4 @@
-# Owner decisions recorded
+# Owner decisions recorded (attribution qualified; see Provenance)
 
 Kind: descriptive. Audience: owner, architects, engineers. Purpose: official record of the 12 consolidated owner decisions, recorded 2026-12-01 from the `TASK 003-A Final Closure master execution prompt` stated to carry the owner's approval; no verbatim owner text, channel or time is on file (see Provenance below). Non-goals: no production approval, no real-data import approval without data and rights evidence, no merge, no release, no TASK 004.
 
@@ -55,12 +55,12 @@ The twelve remain in force exactly as written. Every one of them is a restrictio
 
 ---
 
-## Append-only dated clarification — 2026-12-01 (TASK 003-A Final Recorded Owner Decisions)
+## Append-only dated clarification — 2026-12-01 (TASK 003-A Final Recorded Owner Decisions; attribution qualified, see Provenance)
 
 > This entry **appends**; it does not erase the historical record above. Where
 > previous wording is ambiguous, it is **clarified**, not silently overwritten.
 
-### OD-RIGHTS — Recorded owner clarification: official public sources, evidence submission, prohibition and reassessment
+### OD-RIGHTS — Recorded owner clarification (attribution qualified; see Provenance): official public sources, evidence submission, prohibition and reassessment
 
 Source: TASK 003-A Final Closure master execution prompt, stated to carry the owner's approval of 2026-12-01. The prompt is our document, not his words; see the provenance section above. **Historical note:** recorded `OD-RIGHTS` row 2 says "`REUSE_PROHIBITED` cannot be overridden" and `OD-RIGHTS-008` says it cannot be overridden; this clarifies scope. It does **not** mean `REUSE_PROHIBITED` can be bypassed.
 
