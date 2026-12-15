@@ -10,5 +10,6 @@ Kind: historical. Audience: architects. Purpose: record decisions. Non-goals: no
 - [ADR-0004 Evidence is not authority](ADR-0004-evidence-is-not-authority.md)
 - [ADR-0005 Synthetic-only until owner gate](ADR-0005-synthetic-only-until-owner-gate.md)
 - [ADR-0006 Stable API service boundary](ADR-0006-stable-api-service-boundary.md)
+- [ADR-0007 Commencement conflict: the gate places text, the query does not](ADR-0007-commencement-conflict-asymmetry.md)
 
 Each ADR: Title, Status, Context, Decision, Consequences, Alternatives, Reversibility, Conditions for reconsideration. `ACCEPT` reversible working; `UNKNOWN` production. no `MERGE`. `SYNTHETIC`. `NOT PRODUCTION`. `PARTIALLY_VERIFIED`. `UNKNOWN`. `BLOCKED`. `NOT APPROVED`. `UNKNOWN`.
