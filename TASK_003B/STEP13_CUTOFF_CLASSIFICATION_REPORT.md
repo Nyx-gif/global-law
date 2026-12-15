@@ -47,7 +47,7 @@ against `known_at` (`commencement.py:102-117`).
 | replay `commencement_of` (`record_commencement`) | `known_at=recorded_sys if _recorded_sys_explicit else None` | `amendments.py:1806`, `1794-1810` | **one** value `K` for every record |
 | replay corrections filter | `_operation_known_at(_corr_op, recorded_sys if _recorded_sys_explicit else None)` | `amendments.py:1772-1776` | per correction op |
 | selector `_from_selection` | `known_at = ensure_system_time(transaction_time) if transaction_time is not None else None` | `query.py:220`, call `228-234` | **one** value `K` = query transaction_time |
-| selector `version_at` internal call | same `t` passed in | `temporal.py:1347-1354` | `K`, but operations/commencements default to `()` when reached through `provision_at` (`query.py:99`) |
+| selector `version_at` internal call | same `t` passed in | `temporal.py:1199` (one normalisation, then one `t` for every cutoff check) | `K`, but operations/commencements default to `()` when reached through `provision_at` (`query.py:99`) |
 | analytic `commencement_of` | caller-given `known_at` | `amendments.py:1064-1076`, `1110-1112` | caller's choice |
 
 Fallback chain (`amendments.py:1612-1624`, `1813`): `recorded_sys` is the explicit
@@ -148,22 +148,33 @@ than the query cutoff, so replay may know an event the query says is not known y
 Smallest reproducer: `event("e", recorded_at=2024-02-10, unknown_date=True)`, one text op
 recorded 2024-01-20, query at 2024-03-01. Replay applies, selector refuses EXACT.
 
-### 3.2 Class (ii) — different code: **present, but not in the shared gate; five named sites**
+### 3.2 Class (ii) — different code: **present, but not in the shared gate; four named divergences, and one related observation**
 
 These are real code differences at *equal* known_at; none of them is what the STEP04 residual
 called the cutoff mismatch, but they must be decided separately:
 
-1. **Selector-only correction refusal.** `_correction_gate_relevant` (`temporal.py:749-788`)
-   is consulted at `temporal.py:815-816`; replay has no counterpart. Measured with a
+> **Line references re-checked at `cf90ba81` (2026-12-15).** The findings are unchanged; the
+> `temporal.py` and `query.py` line numbers in items 1 and 2, and the `version_at` row in §2,
+> were stale after the STEP13 and #12 changes and now point at the code as it stands:
+> `_correction_gate_relevant` 749-788 → def at **783**, its call site 815-816 → **865**;
+> `_legacy_operation_precedes` 716-739 → def at **740**, its call site 1341 → **1481**, and the
+> engine-side downgrade block `query.py:211-218` → **222-230**; the `version_at` internal call
+> 1347-1354 → **1199**. Definitions are cited by their `def` line rather than a range, because
+> the range moves every time the docstring above it grows and the `def` line does not.
+
+1. **Selector-only correction refusal.** `_correction_gate_relevant` (`temporal.py:783`)
+   is consulted at `temporal.py:865`; replay has no counterpart. Measured with a
    correction of a DELAY operation recorded 01-15, `K=02-01`: gate calls identical, but
    replay applies (`APPLIED`, `KNOWN_COMMENCED`) while the selector returns
    `UNRESOLVED_AMENDMENT`. At `K=01-12` (correction not yet recorded) both are clean. This is
    deliberate conservatism, but it is a path difference independent of the cutoff.
 2. **Selector-only legacy-operation downgrade.** `_legacy_operation_precedes`
-   (`temporal.py:716-739`, used at `temporal.py:1341` and `query.py:211-218`) refuses EXACT for
+   (`temporal.py:740`, used at `temporal.py:1481` and `query.py:222-230`) refuses EXACT for
    an operation with `recorded_at=None` whose known effective date may precede the version.
-   Measured (downgrade produced at `query.py:211-218`; `reason` stays `"ok"`, a minor
-   presentation gap): selector `PARTIALLY_RECONSTRUCTED`; replay's gate has no such rule.
+   Measured: selector `PARTIALLY_RECONSTRUCTED`; replay's gate has no such rule. The downgrade
+   used to leave `reason` at `"ok"`, which was a presentation gap that read as a clean result;
+   it now carries `PARTIALLY_RECONSTRUCTED` like the direct path, and
+   `tests/test_task003b_temporal_integrity.py::test_case09c_reason_per_path_exact` pins it.
 3. **`commencement_of` does not cut operations by `recorded_at`.** The gate cuts
    commencement operations (`commencement.py:223-225`), but the operation loop of
    `commencement_of` (`amendments.py:1172-1200`) ignores recorded time entirely. Measured at
@@ -178,6 +189,11 @@ called the cutoff mismatch, but they must be decided separately:
    replay cutoff (`amendments.py:368-380`, `1849`), which produces the "replay knows more
    than the query" direction measured above. Whether the explicit `recorded_at` is meant as a
    *cap* or only a *fallback timestamp* is a design question, not settled by the code.
+
+**The count, stated once:** items 1-4 are the four divergences of class (ii), each with its own
+measured two-door difference. Item 5 is marked above as the same family and is not a fifth
+divergence: it is the open design question about whether an explicit `recorded_at` caps or merely
+falls back, which is why it is listed here rather than counted. §5 counts four accordingly.
 
 ### 3.3 Class (iii) — nondeterminism: **rejected**
 
@@ -220,7 +236,7 @@ level; the measurement above extends that to the replay-vs-selector pair.
 - **Dominant class: (i) different inputs.** The cutoff is not one input: replay supplies
   `_operation_known_at(op, fallback)` per operation, the selector supplies the query's
   `transaction_time`. What remains is a semantics decision, not a bug hunt.
-- **Class (ii) exists** in the four named sites of §3.2, each a separate decision.
+- **Class (ii) exists** in the four named divergences of §3.2, each a separate decision.
 - **Class (iii) does not exist** in the evidence.
 
 Smallest option per class, with measured size:

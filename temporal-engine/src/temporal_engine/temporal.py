@@ -750,6 +750,16 @@ def _legacy_operation_precedes(
     a known ``recorded_at`` on the transaction timeline, but cannot place
     ``None``.  A known effective date on/before the queried legal date is
     therefore enough to refuse an EXACT reconstruction claim.
+
+    Why the rule stays rather than being removed as over-conservative: replay
+    refuses to place an operation whose recorded time is unknown, so the two
+    doors disagree about the same case unless the selector refuses ``EXACT``
+    too.  Removing this rule alone would let the selector say ``EXACT`` on a
+    version whose commencement replay will not settle, and two components
+    disagreeing about certainty is the failure this engine exists to prevent.
+    The conservative answer wins, because the direction of the error matters:
+    a caller told "partially reconstructed" can go and check, and a caller told
+    ``EXACT`` will not.
     """
     if legal_date is None:
         return False
@@ -779,6 +789,15 @@ def _correction_gate_relevant(
 
     Conservative: any match refuses EXACT; it never proves EXACT.  Callers must
     consult this only while uncertainty is still EXACT (both current call sites do).
+
+    Why it stays, and stays one-sided: a recorded correction can move
+    commencement, and the selector can see the correction while replay's gate
+    cannot.  So the selector refuses ``EXACT`` on the possibility alone, and it
+    is right to: the rule never grants certainty it has not got, and the
+    alternative - answering ``EXACT`` while a recorded correction might move the
+    date - is a certainty claim the evidence does not support.  Pinned by D15;
+    do not narrow it to "corrections that certainly move commencement", because
+    deciding that is the very thing this predicate refuses to guess at.
     """
     by_id = {op.operation_id: op for op in operations}
     for c in operations:

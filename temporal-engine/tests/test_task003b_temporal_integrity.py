@@ -1061,8 +1061,8 @@ class F6DirectVersionAtLegacyDowngrade(unittest.TestCase):
         legacy = self._legacy()
         direct = provision_at([v2], "p1", date(2023, 1, 1), operations=[legacy])
         engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01")
-        self.assertEqual(direct.reason, "PARTIALLY_RECONSTRUCTED")
-        self.assertEqual(engine.reason, "ok")
+        self.assertEqual(direct.reason, UncertaintyStatus.PARTIALLY_RECONSTRUCTED.value)
+        self.assertEqual(engine.reason, UncertaintyStatus.PARTIALLY_RECONSTRUCTED.value)
 
     # CASE 10 (decision §4.4/R1-R3): transaction_time matrix, both paths
     def test_case10a_unknown_recorded_with_transaction_time_downgrades_both(self) -> None:
