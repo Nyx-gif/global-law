@@ -34,6 +34,7 @@ clone's own record, not something anyone else need trust: --full or --since chec
 replaces a rebuild: since 2 November 2026 the tree is not rebuilt but grows by fast-forward (REPRODUCE.md).
 """
 from __future__ import annotations
+import argparse
 
 import json
 import os
@@ -576,4 +577,26 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    # The check is cheap but it is not free and it writes a checkpoint into the
+    # git directory, so it is run when asked for rather than on any argument.
+    parser = argparse.ArgumentParser(
+        description="Check the tree's gitlinks, .gitmodules entries and pins.",
+        epilog='--check is required; with no arguments, nothing happens.')
+    parser.add_argument('--check', action='store_true', help='run the check')
+    parser.add_argument('--remote', '--fetch', dest='remote', action='store_true',
+                        help='also compare the pinned commits against the remotes')
+    parser.add_argument('--jobs', type=int, default=min(32, (os.cpu_count() or 4) * 2))
+    parser.add_argument('--no-checkpoint', action='store_true')
+    parser.add_argument('--full', action='store_true')
+    parser.add_argument('--since', default=None)
+    args = parser.parse_args()
+    if not args.check:
+        parser.print_usage(sys.stderr)
+        print('nothing done: pass --check to run it', file=sys.stderr)
+        sys.exit(2)
+    argv = ['--jobs', str(args.jobs)]
+    if args.remote: argv.append('--remote')
+    if args.no_checkpoint: argv.append('--no-checkpoint')
+    if args.full: argv.append('--full')
+    if args.since: argv += ['--since', args.since]
+    sys.exit(main(argv))

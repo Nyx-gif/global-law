@@ -12,6 +12,7 @@ it points at list_jurisdictions or `tools/countries.py`, which count at the time
 supply (a download size) is given with the day it was measured, or left out.
 """
 from __future__ import annotations
+import argparse
 
 import re
 import sys
@@ -79,7 +80,15 @@ def run(check: bool) -> list[str]:
 
 
 if __name__ == '__main__':
-    check = '--check' in sys.argv[1:]
-    lines = run(check)
+    # As with folder_readmes.py: writing must be asked for. Any argument used to
+    # run the rewrite, so --help rewrote the documents it was asked to explain.
+    parser = argparse.ArgumentParser(
+        description='Rewrite the figures README.md and MCP.md state from their sources.',
+        epilog='One of --write or --check is required; with neither, nothing happens.')
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--write', action='store_true', help='rewrite the marked figures')
+    group.add_argument('--check', action='store_true', help='say which are stale; write nothing')
+    args = parser.parse_args()
+    lines = run(check=args.check)
     print('\n'.join(lines) or 'Every marked figure is current.')
-    sys.exit(1 if check and lines else 0)
+    sys.exit(1 if args.check and lines else 0)
