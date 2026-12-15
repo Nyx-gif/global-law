@@ -1061,8 +1061,101 @@ class F6DirectVersionAtLegacyDowngrade(unittest.TestCase):
         legacy = self._legacy()
         direct = provision_at([v2], "p1", date(2023, 1, 1), operations=[legacy])
         engine = self._engine(v2, legacy).retrieve_provision_as_of("p1", "2023-01-01")
-        self.assertEqual(direct.reason, "PARTIALLY_RECONSTRUCTED")
-        self.assertEqual(engine.reason, "ok")
+        self.assertEqual(direct.reason, UncertaintyStatus.PARTIALLY_RECONSTRUCTED.value)
+        self.assertEqual(engine.reason, UncertaintyStatus.PARTIALLY_RECONSTRUCTED.value)
+
+    # CASE 9d (review): the invariant, not the five instances.  Every downgrade
+    # in ``TemporalQueryEngine._from_selection`` must leave ``reason`` equal to
+    # the status it reports.  A case per branch would go stale the first time
+    # someone adds a sixth, so this asserts the relation over every branch that
+    # block can reach today and names each one, so a branch that stops being
+    # reached fails its row instead of quietly dropping out of the table.
+    def test_case09d_every_downgrade_carries_its_status_as_the_reason(self) -> None:
+        from dataclasses import replace
+
+        from temporal_engine.query import TemporalQueryEngine
+
+        rows = (
+            (
+                "MISSING_BASELINE_TEXT: version carries no original text",
+                {"original_text": ""},
+                {},
+                UncertaintyStatus.MISSING_BASELINE_TEXT,
+            ),
+            (
+                "INSUFFICIENT_EVIDENCE: version carries no source",
+                {"source_id": ""},
+                {},
+                UncertaintyStatus.INSUFFICIENT_EVIDENCE,
+            ),
+            (
+                "INSUFFICIENT_EVIDENCE: version carries no evidence ids",
+                {"evidence_ids": ()},
+                {},
+                UncertaintyStatus.INSUFFICIENT_EVIDENCE,
+            ),
+            (
+                "INSUFFICIENT_EVIDENCE: engine was given evidence and this id is not in it",
+                {},
+                {"evidence": {}},
+                UncertaintyStatus.INSUFFICIENT_EVIDENCE,
+            ),
+            (
+                "PARTIALLY_RECONSTRUCTED: legacy operation with no recorded time",
+                {},
+                {"operations": [self._legacy()]},
+                UncertaintyStatus.PARTIALLY_RECONSTRUCTED,
+            ),
+        )
+        for label, version_changes, engine_kwargs, expected in rows:
+            with self.subTest(branch=label):
+                version = replace(self._v2(), **version_changes)
+                kwargs = {"operations": [], **engine_kwargs}
+                engine = TemporalQueryEngine(versions=[version], **kwargs)
+                result = engine.retrieve_provision_as_of("p1", "2023-01-01")
+                # The row must reach the branch it names, or it is testing
+                # something else and passing.
+                self.assertEqual(result.uncertainty, expected, label)
+                self.assertNotEqual(result.uncertainty, UncertaintyStatus.EXACT, label)
+                self.assertEqual(result.reason, result.uncertainty.value, label)
+
+    # CASE 9e (review): the sixth downgrade in that block, which the table above
+    # cannot reach. ``retrieve_provision_as_of`` passes the engine's own
+    # commencements to the selector (``query.py:99``), so for an in-memory
+    # engine the selector has already answered ``UNRESOLVED_AMENDMENT`` with
+    # ``reason`` set before the door-side block at ``query.py:247-249`` runs, and
+    # deleting that block's assignment changes nothing observable from the public
+    # door. The block is live for a storage-backed engine, where the door fetches
+    # the events itself (``query.py:233-236``) and the selector saw none of them;
+    # calling ``_from_selection`` with an EXACT selection and the events in hand
+    # is the smallest honest way to pin its reason, and it fails if the
+    # assignment goes. The status itself is pinned end to end on both doors by
+    # ``test_step04_events_recorded_at.py:62`` and ``:65``.
+    def test_case09e_commencement_downgrade_carries_its_status_as_the_reason(self) -> None:
+        from temporal_engine.domain import CommencementEvent, TemporalAxis
+        from temporal_engine.query import TemporalQueryEngine
+        from temporal_engine.temporal import VersionSelection
+
+        version = self._v2()
+        engine = TemporalQueryEngine(
+            versions=[version],
+            operations=[],
+            commencements=[
+                CommencementEvent("e1", "p1", LegalDate.unknown(), None, True, "ev", "amd", T1)
+            ],
+        )
+        selection = VersionSelection(
+            version=version,
+            uncertainty=UncertaintyStatus.EXACT,
+            conflict_status=ConflictStatus.NONE,
+            legal_date=date(2023, 1, 1),
+            transaction_time=None,
+            axis=TemporalAxis.LEGAL_VALID_TIME,
+            reason="ok",
+        )
+        result = engine._from_selection("p1", selection, None)
+        self.assertEqual(result.uncertainty, UncertaintyStatus.UNRESOLVED_AMENDMENT)
+        self.assertEqual(result.reason, result.uncertainty.value)
 
     # CASE 10 (decision §4.4/R1-R3): transaction_time matrix, both paths
     def test_case10a_unknown_recorded_with_transaction_time_downgrades_both(self) -> None:

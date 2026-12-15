@@ -194,13 +194,23 @@ class TemporalQueryEngine:
         uncertainty = selection.uncertainty
         conflict_status = selection.conflict_status
         reason = selection.reason
+        # Every downgrade below moves the reason with it. The selection arrives
+        # saying "ok" when it settled on EXACT, so a downgrade that left the
+        # reason alone would hand a caller "ok" for a result this door has just
+        # declared partial: the reason is the field a caller reports from, and a
+        # clean reason on a downgraded result is a wrong answer that looks like a
+        # right one. The status value is the reason, as the commencement
+        # downgrade below already sets it and as the direct path already does.
         if version is not None and not version.original_text:
             uncertainty = UncertaintyStatus.MISSING_BASELINE_TEXT
+            reason = uncertainty.value
         elif version is not None and not version.source_id:
             uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
+            reason = uncertainty.value
         elif version is not None and not version.evidence_ids and uncertainty == UncertaintyStatus.EXACT:
             # Evidence-less synthetic tests can be exact only if caller opts in; default engine is conservative.
             uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
+            reason = uncertainty.value
         elif (
             version is not None
             and getattr(self, "_evidence_supplied", False)
@@ -208,6 +218,7 @@ class TemporalQueryEngine:
             and any(eid not in self.evidence for eid in version.evidence_ids)
         ):
             uncertainty = UncertaintyStatus.INSUFFICIENT_EVIDENCE
+            reason = uncertainty.value
         elif (
             version is not None
             and uncertainty == UncertaintyStatus.EXACT
@@ -216,6 +227,7 @@ class TemporalQueryEngine:
             # F6/F7: an operation with unknown recorded time may precede this
             # version legally; a downstream EXACT claim would hide that gap.
             uncertainty = UncertaintyStatus.PARTIALLY_RECONSTRUCTED
+            reason = uncertainty.value
         if version is not None and uncertainty == UncertaintyStatus.EXACT:
             known_at = ensure_system_time(transaction_time) if transaction_time is not None else None
             if self.storage is not None:
