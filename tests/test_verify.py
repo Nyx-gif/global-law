@@ -52,12 +52,18 @@ class Tree:
 
 
 def verify(repo: Path, *args: str) -> tuple[int, str]:
-    """Run this checkout's verify.py as if it lived in repo/tools (it reads the tree it sits in)."""
+    """Run this checkout's verify.py as if it lived in repo/tools (it reads the tree it sits in).
+
+    `--check` is passed first because every case here wants the check to run: the
+    tool no longer acts when it is given no arguments, which is the point of the
+    change that made `--help` stop writing, so the flag that means "run it" is now
+    part of every invocation that means it.
+    """
     tools = repo / 'tools'
     tools.mkdir(exist_ok=True)
     shutil.copy(VERIFY, tools / 'verify.py')
-    done = subprocess.run([sys.executable, str(tools / 'verify.py'), *args], cwd=repo, capture_output=True,
-                          encoding='utf-8', env=ENV)
+    done = subprocess.run([sys.executable, str(tools / 'verify.py'), '--check', *args], cwd=repo,
+                          capture_output=True, encoding='utf-8', env=ENV)
     return done.returncode, done.stdout + done.stderr
 
 
