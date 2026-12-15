@@ -211,7 +211,7 @@ def main(argv: list[str]) -> int:
     checks['blame covers the text (sample)'] = 'pass' if not blamed else f'{len(blamed)} differ: {blamed[:5]}'
 
     # 5. the tree
-    secs, code, tail = run([sys.executable, '-X', 'utf8', str(ROOT / 'tools' / 'verify.py')], 1800)
+    secs, code, tail = run([sys.executable, '-X', 'utf8', str(ROOT / 'tools' / 'verify.py'), '--check'], 1800)
     checks['verify.py, last 200 commits'] = 'pass' if code == 0 else f'FAIL: {tail[-200:]}'
     t['verify.py, last 200 commits'] = secs
     if not quick:

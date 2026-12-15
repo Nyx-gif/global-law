@@ -33,6 +33,10 @@ def free_gb():
 
 
 def main():
+    if len(sys.argv) < 2 or sys.argv[1].startswith('-'):
+        print("usage: run_deep.py <run-name> [--from <stage>]", file=sys.stderr)
+        print("  <run-name> names the folder under findings/ that this run writes.", file=sys.stderr)
+        return 2
     run = sys.argv[1]
     start = sys.argv[sys.argv.index("--from") + 1] if "--from" in sys.argv else None
     out = ROOT / "findings" / run; out.mkdir(parents=True, exist_ok=True)
@@ -80,4 +84,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

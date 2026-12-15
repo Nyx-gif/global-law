@@ -38,4 +38,4 @@ jobs:
       - name: Tests
         run: python -m unittest discover -s tests -v
       - name: Pins move only forward
-        run: python tools/verify.py
+        run: python tools/verify.py --check

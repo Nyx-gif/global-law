@@ -148,7 +148,8 @@ def to_html(md: str) -> str:
         if line.startswith(("- ", "  - ", "1. ", "2. ", "3. ", "4. ")):
             if not in_list:
                 out.append("<ul>"); in_list = True
-            out.append(f"<li>{inline(re.sub(r'^(\s*-|\d\.)\s+', '', line))}</li>"); continue
+            bullet = re.sub(r'^(\s*-|\d\.)\s+', '', line)
+            out.append(f"<li>{inline(bullet)}</li>"); continue
         if in_list:
             out.append("</ul>"); in_list = False
         m = re.match(r"^(#{1,4})\s+(.*)", line)

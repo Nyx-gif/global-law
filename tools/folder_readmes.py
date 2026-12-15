@@ -11,6 +11,7 @@ manifest.json, data/freshness.tsv, data/completeness.json and each folder's juri
 runs it after rewriting those files, so the pages follow every move of the pins.
 """
 from __future__ import annotations
+import argparse
 
 import json
 import sys
@@ -303,7 +304,17 @@ def write(check: bool = False) -> list[str]:
 
 
 if __name__ == '__main__':
-    check = '--check' in sys.argv
-    changed = write(check)
-    print(f"{len(changed)} folder page(s) and jurisdiction.json file(s) {'would change' if check else 'written'}")
-    sys.exit(1 if check and changed else 0)
+    # Writing is the whole point of this tool, so it must be asked for. Before
+    # this, any argument at all - including --help - ran the write: asking for
+    # help rewrote 493 folder pages. No argument now does nothing.
+    parser = argparse.ArgumentParser(
+        description='Write a README.md in every jurisdiction folder.',
+        epilog='One of --write or --check is required; with neither, nothing happens.')
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--write', action='store_true', help='write the pages')
+    group.add_argument('--check', action='store_true', help='say what would change; write nothing')
+    args = parser.parse_args()
+    changed = write(check=args.check)
+    print(f"{len(changed)} folder page(s) and jurisdiction.json file(s) "
+          f"{'would change' if args.check else 'written'}")
+    sys.exit(1 if args.check and changed else 0)
