@@ -1,0 +1,10 @@
+# Every entry here is a false positive from the generic-api-key rule: a test fixture string, three
+# crawled supremecourt.gov pages kept as research data, and two data files. None is a credential.
+# Fingerprints are commit:path:rule:line so each exclusion is reviewable and stays tied to the
+# commit it excuses.
+1363072dec8dfdb2f96708bfea8c19020a9d9bd2:temporal-engine/tests/test_synthetic_ingestion.py:generic-api-key:244
+34cd2195d2920fe33366ee55951e70fe3966b94b:lean-proofs/caselaw2/round11/agents/orders11/dl/idx1/www.supremecourt.gov_orders_ordersofthecourt_06:generic-api-key:77
+34cd2195d2920fe33366ee55951e70fe3966b94b:lean-proofs/caselaw2/round11/agents/orders11/dl/idx2/www.supremecourt.gov_orders_journal.aspx:generic-api-key:58
+34cd2195d2920fe33366ee55951e70fe3966b94b:lean-proofs/caselaw2/round11/agents/orders11/dl/idx2/www.supremecourt.gov_orders_ordersofthecourt_20:generic-api-key:77
+f938798c250ace2227c163385ec31cc6410ce0a4:lean-proofs/video/data.json:generic-api-key:1
+a00c8d72c033b3a8dc5f826a60ec3f6f5ea157c7:data/de-aliases.json:generic-api-key:4648
